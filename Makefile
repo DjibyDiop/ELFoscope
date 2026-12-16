@@ -1,0 +1,55 @@
+CC      ?= gcc
+CFLAGS  ?= -std=c11 -O2 -Wall -Wextra -Werror -pedantic -Iinclude
+LDFLAGS ?=
+
+BUILD_DIR := build
+
+CORE_SRCS := \
+	src/elf_error.c \
+	src/elf_reader.c \
+	src/elf_header.c \
+	src/elf_program.c \
+	src/elf_validate.c
+
+CORE_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+CLI_OBJ   := $(BUILD_DIR)/main.o
+BIN       := $(BUILD_DIR)/elfoscope
+
+.PHONY: all clean test gcc clang example
+
+all: $(BIN)
+
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
+
+$(BUILD_DIR)/%.o: src/%.c include/elfoscope.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BIN): $(CORE_OBJS) $(CLI_OBJ)
+	$(CC) $(CFLAGS) $(CORE_OBJS) $(CLI_OBJ) -o $@ $(LDFLAGS)
+
+example: $(CORE_OBJS) examples/sample_inspect.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CORE_OBJS) examples/sample_inspect.c -o $(BUILD_DIR)/example_inspect $(LDFLAGS)
+
+$(BUILD_DIR)/test_header: $(CORE_OBJS) tests/test_header.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CORE_OBJS) tests/test_header.c -o $@ $(LDFLAGS)
+
+$(BUILD_DIR)/test_program: $(CORE_OBJS) tests/test_program.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CORE_OBJS) tests/test_program.c -o $@ $(LDFLAGS)
+
+$(BUILD_DIR)/test_validate: $(CORE_OBJS) tests/test_validate.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CORE_OBJS) tests/test_validate.c -o $@ $(LDFLAGS)
+
+test: $(BIN) example $(BUILD_DIR)/test_header $(BUILD_DIR)/test_program $(BUILD_DIR)/test_validate
+	bash tests/run_tests.sh "$(CC)" "$(BUILD_DIR)"
+
+gcc:
+	$(MAKE) clean
+	$(MAKE) CC=gcc test
+
+clang:
+	$(MAKE) clean
+	$(MAKE) CC=clang test
+
+clean:
+	rm -rf $(BUILD_DIR)

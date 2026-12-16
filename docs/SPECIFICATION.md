@@ -1,0 +1,66 @@
+# ELFoscope Technical Specification (v0.1)
+
+> **Understand every ELF binary.**  
+> A lightweight, dependency-free ELF inspection and validation toolkit written in C11.
+
+## 1. Scope of v0.1
+
+ELFoscope v0.1 implements strict static inspection and structural validation for:
+
+- **Target format**: ELF64 (`EI_CLASS = 2`)
+- **Endianness**: Little-endian (`EI_DATA = 1`)
+- **Architecture**: Linux x86-64 (`e_machine = 62`, `EM_X86_64`)
+- **Supported ELF header & program header tables**:
+  - `e_ident[16]` verification (`ELFMAG`, `EI_CLASS`, `EI_DATA`, `EI_VERSION`, `EI_OSABI`, `EI_ABIVERSION`)
+  - Full `Elf64_Ehdr` decoding (`e_type`, `e_machine`, `e_version`, `e_entry`, `e_phoff`, `e_shoff`, `e_flags`, `e_ehsize`, `e_phentsize`, `e_phnum`, `e_shentsize`, `e_shnum`, `e_shstrndx`)
+  - Full `Elf64_Phdr` decoding (`p_type`, `p_flags`, `p_offset`, `p_vaddr`, `p_paddr`, `p_filesz`, `p_memsz`, `p_align`)
+  - Dedicated `PT_LOAD` memory/file layout & security checks
+
+### Explicitly Unsupported in v0.1
+
+- **ELF32** (`EI_CLASS = 1`) and **big-endian** (`EI_DATA = 2`) binaries (rejected deterministically with explicit status codes)
+- Non-x86-64 architectures (`e_machine != 62`)
+- Extended section/program counts (`PN_XNUM` / `e_phnum == 0xFFFF`, `SHN_XINDEX`)
+- Section header parsing, symbol tables, and `x86-64` relocation decoding
+
+## 2. Safety & Parsing Guarantees
+
+1. **Zero Execution**: ELFoscope strictly opens inputs as raw byte streams and never loads, `mmap(..., PROT_EXEC)`s, or executes inspected files.
+2. **No Heap Requirement in Core**: Parsing functions operate on caller-supplied `ElfoBuffer` slices and caller-supplied output arrays (`ElfoPhdr[]`, `ElfoFinding[]`). The core parser never calls `malloc`, `calloc`, `realloc`, or `free`.
+3. **No Direct Struct Casting**: Raw file bytes are never cast to C structs (`(const Elf64_Ehdr *)buf`). Every multi-byte integer is decoded explicitly in little-endian order with bounds verification before every read.
+4. **Overflow-Safe Arithmetic**: All `offset + size`, `count * entsize`, and `vaddr + memsz` computations use explicit `uint64_t` overflow guards prior to comparison against buffer or address-space limits.
+
+## 3. Validation Rules
+
+| Rule ID | Condition Checked | Severity |
+| :--- | :--- | :--- |
+| `ELFO-HDR-TRUNCATED` | File size `< 64` bytes | Error |
+| `ELFO-HDR-MAGIC` | `e_ident[0..3] != "\x7fELF"` | Error |
+| `ELFO-HDR-CLASS` | `EI_CLASS != ELFCLASS64 (2)` | Error |
+| `ELFO-HDR-ENDIAN` | `EI_DATA != ELFDATA2LSB (1)` | Error |
+| `ELFO-HDR-VERSION` | `EI_VERSION != 1` or `e_version != 1` | Error |
+| `ELFO-HDR-MACHINE` | `e_machine != EM_X86_64 (62)` | Error |
+| `ELFO-HDR-EHSIZE` | `e_ehsize != 64` | Error |
+| `ELFO-PHDR-OVERFLOW` | `e_phoff + e_phnum * e_phentsize` overflows `uint64_t` | Error |
+| `ELFO-PHDR-OOB` | Program header table exceeds file length | Error |
+| `ELFO-PHDR-ENTSIZE` | `e_phentsize != 56` when `e_phnum > 0` | Error |
+| `ELFO-PHDR-OVERLAP-HDR` | `e_phoff < e_ehsize` when `e_phnum > 0` | Error |
+| `ELFO-PHDR-OVERSIZED` | `e_phnum == 0xFFFF` or `e_phnum > ELFO_MAX_SANE_PHNUM` | Error |
+| `ELFO-SHDR-HDR-BOUNDS` | Declared section header table overflows or exceeds file length | Warning |
+| `ELFO-SEG-OVERFLOW` | `p_offset + p_filesz` or `p_vaddr + p_memsz` overflows `uint64_t` | Error |
+| `ELFO-SEG-OOB` | `p_offset + p_filesz > file_size` | Error |
+| `ELFO-SEG-FILESZ-GT-MEMSZ` | `PT_LOAD` has `p_filesz > p_memsz` | Error |
+| `ELFO-SEG-BAD-ALIGN` | `p_align > 1` is not a power of two | Error |
+| `ELFO-SEG-CONGRUENCE` | `PT_LOAD` with `p_align > 1` violates `p_vaddr % p_align == p_offset % p_align` | Error |
+| `ELFO-SEG-WX` | `PT_LOAD` maps both `PF_W` and `PF_X` (W^X violation) | Security |
+| `ELFO-STACK-EXEC` | `PT_GNU_STACK` has `PF_X` (executable stack) | Security |
+| `ELFO-SEG-VA-OVERLAP` | Two `PT_LOAD` virtual address ranges overlap | Error |
+| `ELFO-SEG-FILE-OVERLAP` | Two non-empty `PT_LOAD` file ranges overlap | Warning |
+| `ELFO-NO-PT-LOAD` | `ET_EXEC` or `ET_DYN` defines zero `PT_LOAD` segments | Warning |
+| `ELFO-ENTRY-NOT-EXEC` | Non-zero `e_entry` in `ET_EXEC`/`ET_DYN` is outside any executable `PT_LOAD` | Warning |
+
+## 4. CLI Exit Codes
+
+- `0`: Command succeeded; for `validate`, zero `ERROR` or `SECURITY` findings (warnings alone may still be printed).
+- `1`: Parse failure or validation detected at least one `ERROR` or `SECURITY` finding.
+- `2`: Invalid CLI arguments or file I/O failure.

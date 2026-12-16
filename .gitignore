@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+*.o
+*.d
+*.a
+elfoscope
+test_header
+test_program
+test_validate
+example_inspect
+
+# Generated test binaries
+tests/fixtures/real_*.elf
+tests/fixtures/*.o
+tests/fixtures/malformed_*.elf
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
