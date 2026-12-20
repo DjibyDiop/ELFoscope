@@ -82,6 +82,10 @@ const char *elfo_status_str(ElfoStatus status) {
         return "caller output array capacity exceeded";
     case ELFO_ERR_BAD_SHDR:
         return "malformed section header";
+    case ELFO_ERR_BAD_SYM:
+        return "malformed symbol table";
+    case ELFO_ERR_BAD_RELOC:
+        return "malformed relocation table";
     default:
         return "unknown error";
     }
@@ -283,4 +287,93 @@ void elfo_shflags_str(uint64_t sh_flags, char out[8]) {
     out[5] = (sh_flags & ELFO_SHF_INFO_LINK) ? 'I' : '-';
     out[6] = (sh_flags & ELFO_SHF_TLS)       ? 'T' : '-';
     out[7] = '\0';
+}
+
+const char *elfo_sym_bind_str(uint8_t bind) {
+    switch (bind) {
+    case ELFO_STB_LOCAL:  return "LOCAL";
+    case ELFO_STB_GLOBAL: return "GLOBAL";
+    case ELFO_STB_WEAK:   return "WEAK";
+    default:
+        if (bind >= ELFO_STB_LOOS && bind <= ELFO_STB_HIOS) {
+            return "LOOS";
+        }
+        if (bind >= ELFO_STB_LOPROC && bind <= ELFO_STB_HIPROC) {
+            return "LOPROC";
+        }
+        return "UNKNOWN";
+    }
+}
+
+const char *elfo_sym_type_str(uint8_t type) {
+    switch (type) {
+    case ELFO_STT_NOTYPE:    return "NOTYPE";
+    case ELFO_STT_OBJECT:    return "OBJECT";
+    case ELFO_STT_FUNC:      return "FUNC";
+    case ELFO_STT_SECTION:   return "SECTION";
+    case ELFO_STT_FILE:      return "FILE";
+    case ELFO_STT_COMMON:    return "COMMON";
+    case ELFO_STT_TLS:       return "TLS";
+    case ELFO_STT_GNU_IFUNC: return "GNU_IFUNC";
+    default:
+        if (type >= ELFO_STT_LOOS && type <= ELFO_STT_HIOS) {
+            return "OS_SPEC";
+        }
+        if (type >= ELFO_STT_LOPROC && type <= ELFO_STT_HIPROC) {
+            return "PROC_SPEC";
+        }
+        return "UNKNOWN";
+    }
+}
+
+const char *elfo_sym_vis_str(uint8_t vis) {
+    switch (vis) {
+    case ELFO_STV_DEFAULT:   return "DEFAULT";
+    case ELFO_STV_INTERNAL:  return "INTERNAL";
+    case ELFO_STV_HIDDEN:    return "HIDDEN";
+    case ELFO_STV_PROTECTED: return "PROTECTED";
+    default:                 return "UNKNOWN";
+    }
+}
+
+const char *elfo_x86_64_reloc_str(uint32_t r_type) {
+    switch (r_type) {
+    case ELFO_R_X86_64_NONE:          return "R_X86_64_NONE";
+    case ELFO_R_X86_64_64:            return "R_X86_64_64";
+    case ELFO_R_X86_64_PC32:          return "R_X86_64_PC32";
+    case ELFO_R_X86_64_GOT32:         return "R_X86_64_GOT32";
+    case ELFO_R_X86_64_PLT32:         return "R_X86_64_PLT32";
+    case ELFO_R_X86_64_COPY:          return "R_X86_64_COPY";
+    case ELFO_R_X86_64_GLOB_DAT:      return "R_X86_64_GLOB_DAT";
+    case ELFO_R_X86_64_JUMP_SLOT:     return "R_X86_64_JUMP_SLOT";
+    case ELFO_R_X86_64_RELATIVE:      return "R_X86_64_RELATIVE";
+    case ELFO_R_X86_64_GOTPCREL:      return "R_X86_64_GOTPCREL";
+    case ELFO_R_X86_64_32:            return "R_X86_64_32";
+    case ELFO_R_X86_64_32S:           return "R_X86_64_32S";
+    case ELFO_R_X86_64_16:            return "R_X86_64_16";
+    case ELFO_R_X86_64_PC16:          return "R_X86_64_PC16";
+    case ELFO_R_X86_64_8:             return "R_X86_64_8";
+    case ELFO_R_X86_64_PC8:           return "R_X86_64_PC8";
+    case ELFO_R_X86_64_DTPMOD64:      return "R_X86_64_DTPMOD64";
+    case ELFO_R_X86_64_DTPOFF64:      return "R_X86_64_DTPOFF64";
+    case ELFO_R_X86_64_TPOFF64:       return "R_X86_64_TPOFF64";
+    case ELFO_R_X86_64_TLSGD:         return "R_X86_64_TLSGD";
+    case ELFO_R_X86_64_TLSLD:         return "R_X86_64_TLSLD";
+    case ELFO_R_X86_64_DTPOFF32:      return "R_X86_64_DTPOFF32";
+    case ELFO_R_X86_64_GOTTPOFF:      return "R_X86_64_GOTTPOFF";
+    case ELFO_R_X86_64_TPOFF32:       return "R_X86_64_TPOFF32";
+    case ELFO_R_X86_64_PC64:          return "R_X86_64_PC64";
+    case ELFO_R_X86_64_GOTOFF64:      return "R_X86_64_GOTOFF64";
+    case ELFO_R_X86_64_GOTPC32:       return "R_X86_64_GOTPC32";
+    case ELFO_R_X86_64_SIZE32:        return "R_X86_64_SIZE32";
+    case ELFO_R_X86_64_SIZE64:        return "R_X86_64_SIZE64";
+    case ELFO_R_X86_64_IRELATIVE:     return "R_X86_64_IRELATIVE";
+    case ELFO_R_X86_64_GOTPCRELX:     return "R_X86_64_GOTPCRELX";
+    case ELFO_R_X86_64_REX_GOTPCRELX: return "R_X86_64_REX_GOTPCRELX";
+    default:
+        if (r_type >= 0x70000000u) {
+            return "R_X86_64_PROC";
+        }
+        return "R_X86_64_UNKNOWN";
+    }
 }

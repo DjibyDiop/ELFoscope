@@ -14,6 +14,7 @@ echo "=== Running ELFoscope C unit tests (${CC}) ==="
 "${BUILD_DIR}/test_header"
 "${BUILD_DIR}/test_program"
 "${BUILD_DIR}/test_section"
+"${BUILD_DIR}/test_symbol"
 "${BUILD_DIR}/test_validate"
 "${BUILD_DIR}/test_tui"
 
@@ -29,14 +30,20 @@ for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf "${BUILD_DIR}/
 
     grep -q '"valid": true' "${BUILD_DIR}/cli_inspect.json"
     grep -q '"sections":' "${BUILD_DIR}/cli_inspect.json"
+    grep -q '"symbols":' "${BUILD_DIR}/cli_inspect.json"
+    grep -q '"relocations":' "${BUILD_DIR}/cli_inspect.json"
+    grep -q '"symbol_summary":' "${BUILD_DIR}/cli_inspect.json"
 
     if command -v readelf >/dev/null 2>&1; then
         re_entry=$(readelf -h "${f}" | awk '/Entry point address:/ {print $4}')
         re_phnum=$(readelf -h "${f}" | awk '/Number of program headers:/ {print $5}')
         re_shnum=$(readelf -h "${f}" | awk '/Number of section headers:/ {print $5}')
+        re_syms=$(readelf -sW "${f}" | awk '/^Symbol table / {for(i=1;i<=NF;i++) if($i=="contains") sum+=$(i+1)} END {print sum+0}')
+        re_rels=$(readelf -rW "${f}" | awk '/^Relocation section / {for(i=1;i<=NF;i++) if($i=="contains") sum+=$(i+1)} END {print sum+0}')
         elfo_entry=$(awk '/Entry point/ {print $4}' "${BUILD_DIR}/cli_inspect.txt")
         elfo_phdrs=$(awk '/^Program Headers \(/ {gsub(/[^0-9]/, "", $3); print $3}' "${BUILD_DIR}/cli_inspect.txt")
         elfo_shdrs=$(awk '/^Section Headers \(/ {gsub(/[^0-9]/, "", $3); print $3}' "${BUILD_DIR}/cli_inspect.txt")
+        read -r elfo_syms elfo_rels < <(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); s=d['symbol_summary']; assert len(d['symbols'])==s['symtab_count']+s['dynsym_count']; assert len(d['relocations'])==s['rela_count']+s['rel_count']; print(len(d['symbols']), len(d['relocations']))" "${BUILD_DIR}/cli_inspect.json")
         if [[ "${re_entry}" != "${elfo_entry}" ]]; then
             echo "[FAIL] Entry mismatch vs readelf on ${f}: readelf=${re_entry}, elfoscope=${elfo_entry}"
             exit 1
@@ -49,7 +56,15 @@ for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf "${BUILD_DIR}/
             echo "[FAIL] Shdr count mismatch vs readelf on ${f}: readelf=${re_shnum}, elfoscope=${elfo_shdrs}"
             exit 1
         fi
-        echo "  [OK] Matched readelf entry=${re_entry}, phdrs=${re_phnum}, shdrs=${re_shnum}"
+        if [[ "${re_syms}" != "${elfo_syms}" ]]; then
+            echo "[FAIL] Symbol count mismatch vs readelf on ${f}: readelf=${re_syms}, elfoscope=${elfo_syms}"
+            exit 1
+        fi
+        if [[ "${re_rels}" != "${elfo_rels}" ]]; then
+            echo "[FAIL] Relocation count mismatch vs readelf on ${f}: readelf=${re_rels}, elfoscope=${elfo_rels}"
+            exit 1
+        fi
+        echo "  [OK] Matched readelf entry=${re_entry}, phdrs=${re_phnum}, shdrs=${re_shnum}, syms=${re_syms}, relocs=${re_rels}"
     fi
 done
 
@@ -127,7 +142,7 @@ def drain(fd, timeout_s=0.4):
                 break
     return b"".join(out)
 
-# Scenario 1: Open real PIE ELF, navigate views 1..5, resize pane '+', resize PTY, quit with 'q'
+# Scenario 1: Open real PIE ELF, navigate views 1..6, resize pane '+', resize PTY, quit with 'q'
 master, slave = pty.openpty()
 set_winsize(master, 30, 100)
 env = dict(os.environ, TERM="xterm-256color")
@@ -142,7 +157,13 @@ os.write(master, b"2")
 chunks.append(drain(master, 0.3))
 os.write(master, b"3")
 chunks.append(drain(master, 0.3))
-os.write(master, b"5")
+os.write(master, b"4")
+chunks.append(drain(master, 0.3))
+os.write(master, b"s")
+chunks.append(drain(master, 0.3))
+os.write(master, b"s")
+chunks.append(drain(master, 0.3))
+os.write(master, b"6")
 chunks.append(drain(master, 0.3))
 os.write(master, b"+")
 chunks.append(drain(master, 0.3))
@@ -160,11 +181,12 @@ raw = b"".join(chunks).decode("utf-8", errors="replace")
 assert rc == 0, f"expected rc=0 on 'q' exit, got {rc}"
 assert "\x1b[?1049h" in raw, "missing alt-screen enter"
 assert "\x1b[?1049l" in raw, "missing alt-screen restore on exit"
-assert "7f 45 4c 46" in raw, "missing real ELF hex bytes in view 5"
+assert "7f 45 4c 46" in raw, "missing real ELF hex bytes in view 6"
 assert "Sections Explorer" in raw and "PROGBITS" in raw, "missing decoded sections in view 3"
+assert "Symbols & Relocations" in raw and "R_X86_64_" in raw, "missing decoded symbols/relocs in view 4"
 with open(os.path.join(build_dir, "tui_demo_pty.raw"), "w", encoding="utf-8") as f:
     f.write(raw)
-print("  [OK] PTY navigation (views 1/2/5, resize '+', SIGWINCH 90x24, clean 'q' exit)")
+print("  [OK] PTY navigation (views 1/2/3/4/6, resize '+', SIGWINCH 90x24, clean 'q' exit)")
 
 # Scenario 2: Interrupt via SIGINT restores terminal cleanly
 master2, slave2 = pty.openpty()

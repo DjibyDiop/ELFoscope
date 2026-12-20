@@ -1,26 +1,28 @@
-# ELFoscope Technical Specification (v0.2)
+# ELFoscope Technical Specification (v0.3)
 
 > **Understand every ELF binary.**  
 > A lightweight, dependency-free ELF inspection and validation toolkit written in C11.
 
-## 1. Scope of v0.2
+## 1. Scope of v0.3
 
-ELFoscope v0.2 implements strict static inspection and structural validation for:
+ELFoscope v0.3 implements strict static inspection and structural validation for:
 
 - **Target format**: ELF64 (`EI_CLASS = 2`)
 - **Endianness**: Little-endian (`EI_DATA = 1`)
 - **Architecture**: Linux x86-64 (`e_machine = 62`, `EM_X86_64`)
-- **Supported ELF header, program header & section header tables**:
+- **Supported ELF header, program header, section header, symbol & relocation tables**:
   - `e_ident[16]` verification (`ELFMAG`, `EI_CLASS`, `EI_DATA`, `EI_VERSION`, `EI_OSABI`, `EI_ABIVERSION`)
   - Full `Elf64_Ehdr` decoding (`e_type`, `e_machine`, `e_version`, `e_entry`, `e_phoff`, `e_shoff`, `e_flags`, `e_ehsize`, `e_phentsize`, `e_phnum`, `e_shentsize`, `e_shnum`, `e_shstrndx`)
   - Full `Elf64_Phdr` decoding (`p_type`, `p_flags`, `p_offset`, `p_vaddr`, `p_paddr`, `p_filesz`, `p_memsz`, `p_align`) and `PT_LOAD` security checks
-  - Full `Elf64_Shdr` decoding (`PROGBITS`, `NOBITS`, `SYMTAB`, `DYNSYM`, `STRTAB`, `RELA`, `REL`), `.shstrtab` string resolution, and extended section numbering (`SHN_XINDEX`)
+  - Full `Elf64_Shdr` decoding (`PROGBITS`, `NOBITS`, `SYMTAB`, `DYNSYM`, `STRTAB`, `RELA`, `REL`, `SYMTAB_SHNDX`), `.shstrtab` string resolution, and extended section numbering (`SHN_XINDEX`)
+  - Full `Elf64_Sym` (`24` bytes) decoding for `SHT_SYMTAB` and `SHT_DYNSYM`, linked `STRTAB` resolution, `SHT_SYMTAB_SHNDX` lookup, binding/type/visibility classification, and `STN_UNDEF` / `sh_info` ordering / `st_shndx` checks
+  - Full `Elf64_Rela` (`24` bytes) and `Elf64_Rel` (`16` bytes) decoding with `r_info` unpacking (`sym_idx`, `r_type`), signed `r_addend`, `x86-64` relocation names, symbol resolution, `sh_info` bounds, and `ET_REL` `r_offset` bounds checks
 
-### Explicitly Unsupported in v0.2
+### Explicitly Unsupported in v0.3
 
 - **ELF32** (`EI_CLASS = 1`) and **big-endian** (`EI_DATA = 2`) binaries (rejected deterministically with explicit status codes)
 - Non-x86-64 architectures (`e_machine != 62`)
-- Symbol entry & `x86-64` relocation entry decoding (Mission 003)
+- Dynamic tag (`PT_DYNAMIC` / `DT_*`) and DWARF debug section decoding
 
 ## 2. Safety & Parsing Guarantees
 
@@ -57,6 +59,16 @@ ELFoscope v0.2 implements strict static inspection and structural validation for
 | `ELFO-SEG-FILE-OVERLAP` | Two non-empty `PT_LOAD` file ranges overlap | Warning |
 | `ELFO-NO-PT-LOAD` | `ET_EXEC` or `ET_DYN` defines zero `PT_LOAD` segments | Warning |
 | `ELFO-ENTRY-NOT-EXEC` | Non-zero `e_entry` in `ET_EXEC`/`ET_DYN` is outside any executable `PT_LOAD` | Warning |
+| `ELFO-SYM-UNDEF-NONZERO` | Symbol #0 (`STN_UNDEF`) is not all zeroes | Error |
+| `ELFO-SYM-ORDER-LOCAL` | Symbol below `sh_info` does not have `STB_LOCAL` binding | Error |
+| `ELFO-SYM-ORDER-GLOBAL` | Symbol at or above `sh_info` has `STB_LOCAL` binding | Error |
+| `ELFO-SYM-NAME-OOB` / `UNTERM` | `st_name` exceeds linked `STRTAB` or string lacks NUL terminator | Error |
+| `ELFO-SYM-SHNDX-OOB` | `st_shndx` (`< SHN_LORESERVE`) or resolved `SHN_XINDEX` `>= shdr_count` | Error |
+| `ELFO-SYM-XINDEX-MISSING` | `st_shndx == SHN_XINDEX` without valid `SHT_SYMTAB_SHNDX` entry | Error |
+| `ELFO-RELA-BAD-LINK` | Relocation `sh_link` does not reference a valid `SYMTAB`/`DYNSYM` | Error |
+| `ELFO-RELA-BAD-INFO` | Relocation `sh_info != 0` exceeds section count | Error |
+| `ELFO-RELA-SYM-OOB` | Relocation `sym_idx >= linked_sym_count` | Error |
+| `ELFO-RELA-OFFSET-OOB` | `ET_REL` relocation `r_offset >= target_section.sh_size` | Error |
 
 ## 4. CLI Exit Codes
 

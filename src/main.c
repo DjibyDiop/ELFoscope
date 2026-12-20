@@ -8,6 +8,8 @@
 #define ELFO_CLI_MAX_FILE_BYTES (64ULL * 1024ULL * 1024ULL)
 #define ELFO_CLI_MAX_PHDRS      ELFO_MAX_SANE_PHNUM
 #define ELFO_CLI_MAX_SHDRS      ELFO_MAX_SANE_SHNUM
+#define ELFO_CLI_MAX_SYMS       ELFO_MAX_SANE_SYMS
+#define ELFO_CLI_MAX_RELOCS     ELFO_MAX_SANE_RELOCS
 #define ELFO_CLI_MAX_FINDINGS   256u
 
 typedef enum {
@@ -26,8 +28,8 @@ static void print_usage(FILE *out) {
             "  elfoscope tui [--text] [<file>]\n"
             "  elfoscope --help | --version\n"
             "\n"
-            "Scope (v0.2):\n"
-            "  ELF64 little-endian x86-64 headers, program headers (PT_LOAD), and sections.\n"
+            "Scope (v0.3):\n"
+            "  ELF64 little-endian x86-64 headers, Phdrs, Shdrs, symbols, and relocations.\n"
             "  Never loads or executes inspected binaries.\n",
             ELFOSCOPE_VERSION_STRING);
 }
@@ -83,6 +85,11 @@ static void render_json(FILE *out,
                         const ElfoShdr *shdrs,
                         size_t shdr_count,
                         const ElfoSectionSummary *sec_summary,
+                        const ElfoSym *syms,
+                        size_t sym_count,
+                        const ElfoReloc *relocs,
+                        size_t reloc_count,
+                        const ElfoSymbolSummary *sym_summary,
                         const ElfoFindingList *findings) {
     bool valid = (status == ELFO_OK) &&
                  (findings->error_count == 0u) &&
@@ -202,6 +209,85 @@ static void render_json(FILE *out,
     fprintf(out, "    \"va_overlaps\": %u\n", sec_summary->va_overlap_count);
     fprintf(out, "  },\n");
 
+    fprintf(out, "  \"symbols\": [\n");
+    for (size_t i = 0u; i < sym_count; i++) {
+        const ElfoSym *sym = &syms[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"index\": %u,\n", sym->index);
+        fprintf(out, "      \"section_index\": %u,\n", sym->section_index);
+        fprintf(out, "      \"name\": ");
+        print_json_escaped(out, sym->name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"st_name\": %u,\n", sym->st_name);
+        fprintf(out, "      \"bind\": ");
+        print_json_escaped(out, elfo_sym_bind_str(sym->bind));
+        fprintf(out, ",\n");
+        fprintf(out, "      \"type\": ");
+        print_json_escaped(out, elfo_sym_type_str(sym->type));
+        fprintf(out, ",\n");
+        fprintf(out, "      \"visibility\": ");
+        print_json_escaped(out, elfo_sym_vis_str(sym->visibility));
+        fprintf(out, ",\n");
+        fprintf(out, "      \"st_shndx\": %u,\n", sym->st_shndx);
+        fprintf(out, "      \"resolved_shndx\": %u,\n", sym->resolved_shndx);
+        fprintf(out, "      \"st_value\": \"0x%llx\",\n", (unsigned long long)sym->st_value);
+        fprintf(out, "      \"st_size\": %llu,\n", (unsigned long long)sym->st_size);
+        fprintf(out, "      \"is_dynamic\": %s,\n", sym->is_dynamic ? "true" : "false");
+        fprintf(out, "      \"is_defined\": %s,\n", sym->is_defined ? "true" : "false");
+        fprintf(out, "      \"is_undef\": %s,\n", sym->is_undef ? "true" : "false");
+        fprintf(out, "      \"is_common\": %s,\n", sym->is_common ? "true" : "false");
+        fprintf(out, "      \"is_abs\": %s,\n", sym->is_abs ? "true" : "false");
+        fprintf(out, "      \"uses_xindex\": %s\n", sym->uses_xindex ? "true" : "false");
+        fprintf(out, "    }%s\n", (i + 1u < sym_count) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    fprintf(out, "  \"relocations\": [\n");
+    for (size_t i = 0u; i < reloc_count; i++) {
+        const ElfoReloc *r = &relocs[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"index\": %u,\n", r->index);
+        fprintf(out, "      \"section_index\": %u,\n", r->section_index);
+        fprintf(out, "      \"section_name\": ");
+        print_json_escaped(out, r->section_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"target_shndx\": %u,\n", r->target_shndx);
+        fprintf(out, "      \"target_name\": ");
+        print_json_escaped(out, r->target_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"symtab_shndx\": %u,\n", r->symtab_shndx);
+        fprintf(out, "      \"is_rela\": %s,\n", r->is_rela ? "true" : "false");
+        fprintf(out, "      \"r_offset\": \"0x%llx\",\n", (unsigned long long)r->r_offset);
+        fprintf(out, "      \"r_info\": \"0x%llx\",\n", (unsigned long long)r->r_info);
+        fprintf(out, "      \"sym_idx\": %u,\n", r->sym_idx);
+        fprintf(out, "      \"r_type\": %u,\n", r->r_type);
+        fprintf(out, "      \"type\": ");
+        print_json_escaped(out, elfo_x86_64_reloc_str(r->r_type));
+        fprintf(out, ",\n");
+        fprintf(out, "      \"r_addend\": %lld,\n", (long long)r->r_addend);
+        fprintf(out, "      \"sym_name\": ");
+        print_json_escaped(out, r->sym_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"sym_resolved\": %s\n", r->sym_resolved ? "true" : "false");
+        fprintf(out, "    }%s\n", (i + 1u < reloc_count) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    fprintf(out, "  \"symbol_summary\": {\n");
+    fprintf(out, "    \"symtab_count\": %u,\n", sym_summary->symtab_count);
+    fprintf(out, "    \"dynsym_count\": %u,\n", sym_summary->dynsym_count);
+    fprintf(out, "    \"defined_count\": %u,\n", sym_summary->defined_count);
+    fprintf(out, "    \"undef_count\": %u,\n", sym_summary->undef_count);
+    fprintf(out, "    \"local_count\": %u,\n", sym_summary->local_count);
+    fprintf(out, "    \"global_count\": %u,\n", sym_summary->global_count);
+    fprintf(out, "    \"weak_count\": %u,\n", sym_summary->weak_count);
+    fprintf(out, "    \"common_count\": %u,\n", sym_summary->common_count);
+    fprintf(out, "    \"abs_count\": %u,\n", sym_summary->abs_count);
+    fprintf(out, "    \"rela_count\": %u,\n", sym_summary->rela_count);
+    fprintf(out, "    \"rel_count\": %u,\n", sym_summary->rel_count);
+    fprintf(out, "    \"unresolved_reloc_count\": %u\n", sym_summary->unresolved_reloc_count);
+    fprintf(out, "  },\n");
+
     fprintf(out, "  \"summary\": {\n");
     fprintf(out, "    \"pt_load_count\": %u,\n", summary->load_count);
     fprintf(out, "    \"wx_segments\": %u,\n", summary->wx_count);
@@ -248,6 +334,11 @@ static void render_text(FILE *out,
                         const ElfoShdr *shdrs,
                         size_t shdr_count,
                         const ElfoSectionSummary *sec_summary,
+                        const ElfoSym *syms,
+                        size_t sym_count,
+                        const ElfoReloc *relocs,
+                        size_t reloc_count,
+                        const ElfoSymbolSummary *sym_summary,
                         const ElfoFindingList *findings) {
     bool valid = (status == ELFO_OK) &&
                  (findings->error_count == 0u) &&
@@ -312,6 +403,54 @@ static void render_text(FILE *out,
                         (unsigned long long)s->sh_entsize);
             }
         }
+
+        fprintf(out, "\nSymbols (%zu):\n", sym_count);
+        if (sym_count == 0u) {
+            fprintf(out, "  (none)\n");
+        } else {
+            fprintf(out, "  Idx   Table   Bind    Type       Vis        Ndx     Value              Size     Name\n");
+            for (size_t i = 0u; i < sym_count; i++) {
+                const ElfoSym *sym = &syms[i];
+                char ndx_buf[16];
+                if (sym->st_shndx == ELFO_SHN_UNDEF) {
+                    snprintf(ndx_buf, sizeof(ndx_buf), "UND");
+                } else if (sym->st_shndx == ELFO_SHN_ABS) {
+                    snprintf(ndx_buf, sizeof(ndx_buf), "ABS");
+                } else if (sym->st_shndx == ELFO_SHN_COMMON) {
+                    snprintf(ndx_buf, sizeof(ndx_buf), "COM");
+                } else {
+                    snprintf(ndx_buf, sizeof(ndx_buf), "%u", sym->resolved_shndx);
+                }
+                fprintf(out, "  [%3u] %-6s  %-6s  %-9s  %-9s  %-6s  0x%016llx %-7llu  %s\n",
+                        sym->index,
+                        sym->is_dynamic ? "DYNSYM" : "SYMTAB",
+                        elfo_sym_bind_str(sym->bind),
+                        elfo_sym_type_str(sym->type),
+                        elfo_sym_vis_str(sym->visibility),
+                        ndx_buf,
+                        (unsigned long long)sym->st_value,
+                        (unsigned long long)sym->st_size,
+                        sym->name[0] ? sym->name : "<none>");
+            }
+        }
+
+        fprintf(out, "\nRelocations (%zu):\n", reloc_count);
+        if (reloc_count == 0u) {
+            fprintf(out, "  (none)\n");
+        } else {
+            fprintf(out, "  Idx   Section            Offset             Type                   SymIdx  Addend      Symbol\n");
+            for (size_t i = 0u; i < reloc_count; i++) {
+                const ElfoReloc *r = &relocs[i];
+                fprintf(out, "  [%3u] %-17.17s  0x%016llx %-21.21s  %-6u  %-10lld  %s\n",
+                        r->index,
+                        r->section_name[0] ? r->section_name : "<reloc>",
+                        (unsigned long long)r->r_offset,
+                        elfo_x86_64_reloc_str(r->r_type),
+                        r->sym_idx,
+                        (long long)r->r_addend,
+                        r->sym_name[0] ? r->sym_name : "<none>");
+            }
+        }
     }
 
     fprintf(out, "\nPT_LOAD & Validation Summary:\n");
@@ -322,6 +461,13 @@ static void render_text(FILE *out,
             sec_summary->total_count, sec_summary->progbits_count, sec_summary->nobits_count,
             sec_summary->symtab_count + sec_summary->dynsym_count, sec_summary->strtab_count,
             sec_summary->rela_count, sec_summary->rel_count, sec_summary->alloc_wx_count);
+    fprintf(out, "  Symbols          : %u symtab, %u dynsym (def=%u undef=%u local=%u global=%u weak=%u common=%u abs=%u)\n",
+            sym_summary->symtab_count, sym_summary->dynsym_count,
+            sym_summary->defined_count, sym_summary->undef_count,
+            sym_summary->local_count, sym_summary->global_count,
+            sym_summary->weak_count, sym_summary->common_count, sym_summary->abs_count);
+    fprintf(out, "  Relocations      : %u RELA, %u REL (unresolved=%u)\n",
+            sym_summary->rela_count, sym_summary->rel_count, sym_summary->unresolved_reloc_count);
     if (summary->has_load_bounds) {
         fprintf(out, "  Virtual span     : 0x%llx .. 0x%llx\n",
                 (unsigned long long)summary->min_vaddr,
@@ -430,6 +576,8 @@ int main(int argc, char **argv) {
 
     static ElfoPhdr phdrs[ELFO_CLI_MAX_PHDRS];
     static ElfoShdr shdrs[ELFO_CLI_MAX_SHDRS];
+    static ElfoSym syms[ELFO_CLI_MAX_SYMS];
+    static ElfoReloc relocs[ELFO_CLI_MAX_RELOCS];
     ElfoFinding findings_storage[ELFO_CLI_MAX_FINDINGS];
     ElfoFindingList findings;
     elfo_findings_init(&findings, findings_storage, ELFO_CLI_MAX_FINDINGS);
@@ -437,13 +585,19 @@ int main(int argc, char **argv) {
     ElfoHeader hdr;
     ElfoProgramSummary summary;
     ElfoSectionSummary sec_summary;
+    ElfoSymbolSummary sym_summary;
     size_t phdr_count = 0u;
     size_t shdr_count = 0u;
+    size_t sym_count = 0u;
+    size_t reloc_count = 0u;
 
-    ElfoStatus st = elfo_inspect_full(&buf, &hdr, phdrs, ELFO_CLI_MAX_PHDRS,
-                                      &phdr_count, &summary,
-                                      shdrs, ELFO_CLI_MAX_SHDRS,
-                                      &shdr_count, &sec_summary, &findings);
+    ElfoStatus st = elfo_inspect_complete(&buf, &hdr, phdrs, ELFO_CLI_MAX_PHDRS,
+                                          &phdr_count, &summary,
+                                          shdrs, ELFO_CLI_MAX_SHDRS,
+                                          &shdr_count, &sec_summary,
+                                          syms, ELFO_CLI_MAX_SYMS, &sym_count,
+                                          relocs, ELFO_CLI_MAX_RELOCS, &reloc_count,
+                                          &sym_summary, &findings);
     bool header_decoded = (bytes_read >= ELFO_EHDR64_SIZE) &&
                           (hdr.ei_magic[0] == 0x7Fu) &&
                           (hdr.ei_magic[1] == (uint8_t)'E') &&
@@ -454,10 +608,12 @@ int main(int argc, char **argv) {
 
     if (json_mode) {
         render_json(stdout, path, bytes_read, st, header_decoded, &hdr,
-                    phdrs, phdr_count, &summary, shdrs, shdr_count, &sec_summary, &findings);
+                    phdrs, phdr_count, &summary, shdrs, shdr_count, &sec_summary,
+                    syms, sym_count, relocs, reloc_count, &sym_summary, &findings);
     } else {
         render_text(stdout, cmd, path, bytes_read, st, header_decoded, &hdr,
-                    phdrs, phdr_count, &summary, shdrs, shdr_count, &sec_summary, &findings);
+                    phdrs, phdr_count, &summary, shdrs, shdr_count, &sec_summary,
+                    syms, sym_count, relocs, reloc_count, &sym_summary, &findings);
     }
 
     free(file_buf);

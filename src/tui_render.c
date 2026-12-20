@@ -155,8 +155,8 @@ static void render_left_overview(FbWriter *w,
         }
         if (doc->header_decoded) {
             const ElfoHeader *eh = &doc->hdr;
-            const char *fields[9];
-            char bufs[9][128];
+            const char *fields[10];
+            char bufs[10][128];
             snprintf(bufs[0], sizeof(bufs[0]), "Class  : %s", elfo_class_str(eh->ei_class));
             snprintf(bufs[1], sizeof(bufs[1]), "Data   : %s", elfo_data_str(eh->ei_data));
             snprintf(bufs[2], sizeof(bufs[2]), "OS/ABI : %s (v%u)",
@@ -170,10 +170,12 @@ static void render_left_overview(FbWriter *w,
                      doc->sec_summary.effective_shnum > 0u ? doc->sec_summary.effective_shnum : eh->e_shnum,
                      (unsigned long long)eh->e_shoff,
                      doc->sec_summary.effective_shstrndx);
-            snprintf(bufs[8], sizeof(bufs[8]), "SecCnt : err=%zu sec=%zu warn=%zu",
+            snprintf(bufs[8], sizeof(bufs[8]), "Syms   : %zu (%u dyn) | Relocs: %zu",
+                     doc->sym_count, doc->sym_summary.dynsym_count, doc->reloc_count);
+            snprintf(bufs[9], sizeof(bufs[9]), "SecCnt : err=%zu sec=%zu warn=%zu",
                      doc->findings.error_count, doc->findings.security_count,
                      doc->findings.warn_count);
-            for (int k = 0; k < 9 && row < inner_h; k++) {
+            for (int k = 0; k < 10 && row < inner_h; k++) {
                 fields[k] = bufs[k];
                 fb_write_padded(w, r + 1 + row++, c + 1, inner_w, fields[k]);
             }
@@ -201,8 +203,9 @@ static void render_right_detail(FbWriter *w,
         "[ 1:Header Detail ]",
         "[ 2:Segments (PT_LOAD/Phdr) ]",
         "[ 3:Sections Explorer (Shdr) ]",
-        "[ 4:Security & Findings ]",
-        "[ 5:Hex View ]"
+        "[ 4:Symbols & Relocations ]",
+        "[ 5:Security & Findings ]",
+        "[ 6:Hex View ]"
     };
     draw_box(w, r, c, h, width, view_titles[st->active_view],
              st->focused_pane == ELFO_PANE_RIGHT);
@@ -259,7 +262,7 @@ static void render_right_detail(FbWriter *w,
                      doc->summary.has_gnu_stack ? "yes" : "no",
                      doc->summary.gnu_stack_exec ? "YES (RWX RISK)" : "no");
             snprintf(rows_txt[7], sizeof(rows_txt[7]),
-                     "Tip       : Keys 1-5 switch views, Tab changes pane, +/- resizes");
+                     "Tip       : Keys 1-6 switch views, s filters Sym/Rel, Tab=Pane, +/-=Resize");
             size_t start = st->scroll_y[ELFO_VIEW_HEADER];
             for (size_t i = start; i < 8u && row < inner_h; i++) {
                 fb_write_padded(w, r + 1 + row++, c + 1, inner_w, rows_txt[i]);
@@ -325,6 +328,88 @@ static void render_right_detail(FbWriter *w,
                     fb_append(w, "\x1b[0m");
                 } else {
                     fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+                }
+            }
+        }
+    } else if (st->active_view == ELFO_VIEW_SYMBOLS) {
+        const char *flt_name = (st->sym_filter == 1) ? "SYMS" :
+                               (st->sym_filter == 2) ? "RELOCS" : "ALL";
+        snprintf(line, sizeof(line),
+                 "SymTab=%u DynSym=%u Def=%u Und=%u | RELA=%u REL=%u Unres=%u [s:%s]",
+                 doc->sym_summary.symtab_count, doc->sym_summary.dynsym_count,
+                 doc->sym_summary.defined_count, doc->sym_summary.undef_count,
+                 doc->sym_summary.rela_count, doc->sym_summary.rel_count,
+                 doc->sym_summary.unresolved_reloc_count, flt_name);
+        fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+
+        size_t skip = st->scroll_y[ELFO_VIEW_SYMBOLS];
+        size_t vrow = 0u;
+
+        if ((st->sym_filter == 0 || st->sym_filter == 1) && row < inner_h) {
+            if (vrow >= skip && row < inner_h) {
+                fb_write_padded(w, r + 1 + row++, c + 1, inner_w,
+                                "SYM  TBL  BIND   TYPE     VIS     NDX  VALUE              SIZE   NAME");
+            }
+            vrow++;
+            if (doc->sym_count == 0u) {
+                if (vrow >= skip && row < inner_h) {
+                    fb_write_padded(w, r + 1 + row++, c + 1, inner_w, "  (no symbols)");
+                }
+                vrow++;
+            } else {
+                for (size_t i = 0u; i < doc->sym_count && row < inner_h; i++) {
+                    if (vrow >= skip) {
+                        const ElfoSym *sym = &doc->syms[i];
+                        char ndx_s[12];
+                        if (sym->st_shndx == ELFO_SHN_UNDEF) snprintf(ndx_s, sizeof(ndx_s), "UND");
+                        else if (sym->st_shndx == ELFO_SHN_ABS) snprintf(ndx_s, sizeof(ndx_s), "ABS");
+                        else if (sym->st_shndx == ELFO_SHN_COMMON) snprintf(ndx_s, sizeof(ndx_s), "COM");
+                        else snprintf(ndx_s, sizeof(ndx_s), "%u", sym->resolved_shndx);
+                        snprintf(line, sizeof(line),
+                                 "%-4u %-4s %-6s %-8s %-7s %-4s 0x%016llx %-6llu %.64s",
+                                 sym->index,
+                                 sym->is_dynamic ? "DYN" : "SYM",
+                                 elfo_sym_bind_str(sym->bind),
+                                 elfo_sym_type_str(sym->type),
+                                 elfo_sym_vis_str(sym->visibility),
+                                 ndx_s,
+                                 (unsigned long long)sym->st_value,
+                                 (unsigned long long)sym->st_size,
+                                 sym->name[0] ? sym->name : "<none>");
+                        fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+                    }
+                    vrow++;
+                }
+            }
+        }
+
+        if ((st->sym_filter == 0 || st->sym_filter == 2) && row < inner_h) {
+            if (vrow >= skip && row < inner_h) {
+                fb_write_padded(w, r + 1 + row++, c + 1, inner_w,
+                                "REL  SECTION          OFFSET             TYPE                 SYM  ADDEND    SYMBOL");
+            }
+            vrow++;
+            if (doc->reloc_count == 0u) {
+                if (vrow >= skip && row < inner_h) {
+                    fb_write_padded(w, r + 1 + row++, c + 1, inner_w, "  (no relocations)");
+                }
+                vrow++;
+            } else {
+                for (size_t i = 0u; i < doc->reloc_count && row < inner_h; i++) {
+                    if (vrow >= skip) {
+                        const ElfoReloc *rel = &doc->relocs[i];
+                        snprintf(line, sizeof(line),
+                                 "%-4u %-16.16s 0x%016llx %-20.20s %-4u %-9lld %.48s",
+                                 rel->index,
+                                 rel->section_name[0] ? rel->section_name : "<reloc>",
+                                 (unsigned long long)rel->r_offset,
+                                 elfo_x86_64_reloc_str(rel->r_type),
+                                 rel->sym_idx,
+                                 (long long)rel->r_addend,
+                                 rel->sym_name[0] ? rel->sym_name : "<none>");
+                        fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+                    }
+                    vrow++;
                 }
             }
         }
@@ -406,10 +491,10 @@ static void render_bottom_findings(FbWriter *w,
 
     if (st->show_help) {
         static const char *const help_lines[4] = {
-            "Keys: 1=Hdr 2=Seg 3=Sec 4=SecAudit 5=Hex | Tab/Shift-Tab=Pane | j/k/Arrows/PgUp/PgDn=Scroll",
-            "Resize panes: [/] or -/+ (left/right), </> (top/bottom) | Enter(Seg)->Hex @ p_offset",
+            "Keys: 1=Hdr 2=Seg 3=Sec 4=Sym/Rel 5=Audit 6=Hex | s=Sym/Rel filter | Tab=Pane | j/k/Arrows=Scroll",
+            "Resize panes: [/] or -/+ (left/right), </> (top/bottom) | Enter(Seg/Sec)->Hex @ offset",
             "Actions: o=Open ELF path | ?=Toggle Help | q/Ctrl-C=Quit (restores terminal cleanly)",
-            "Notice: ELFoscope never executes binaries; all views reflect core elfo_inspect_buffer()."
+            "Notice: ELFoscope never executes binaries; all views reflect core elfo_inspect_complete()."
         };
         for (int i = 0; i < 4 && row < inner_h; i++) {
             fb_write_padded(w, r + 1 + row++, c + 1, inner_w, help_lines[i]);
@@ -469,7 +554,7 @@ int elfo_tui_render_frame(const ElfoTuiDocument *doc,
     /* Row 1: Top bar */
     char topbar[512];
     snprintf(topbar, sizeof(topbar),
-             " ELFoscope %s | %.200s | View:%d/5 | Split:%d%%/%d%% ",
+             " ELFoscope %s | %.200s | View:%d/6 | Split:%d%%/%d%% ",
              ELFOSCOPE_VERSION_STRING,
              (doc && doc->path[0] != '\0') ? doc->path : "<none>",
              (int)st->active_view + 1,
@@ -494,7 +579,7 @@ int elfo_tui_render_frame(const ElfoTuiDocument *doc,
         fb_append(&w, "\x1b[1;43;30m");
     } else {
         snprintf(botbar, sizeof(botbar),
-                 " 1:Hdr 2:Seg 3:Sec 4:Audit 5:Hex | Tab:Pane | -/+:Width | </>:Height | o:Open | ?:Help | q:Quit | %.159s",
+                 " 1:Hdr 2:Seg 3:Sec 4:Sym 5:Audit 6:Hex | s:Filter | Tab:Pane | -/+:Width | o:Open | q:Quit | %.140s",
                  st->status_msg);
         fb_append(&w, "\x1b[40;37m");
     }

@@ -43,24 +43,34 @@ static bool inspect_loaded_bytes(ElfoTuiDocument *doc,
     memset(&doc->hdr, 0, sizeof(doc->hdr));
     memset(&doc->summary, 0, sizeof(doc->summary));
     memset(&doc->sec_summary, 0, sizeof(doc->sec_summary));
+    memset(&doc->sym_summary, 0, sizeof(doc->sym_summary));
     doc->phdr_count = 0u;
     doc->shdr_count = 0u;
+    doc->sym_count = 0u;
+    doc->reloc_count = 0u;
     doc->load_error[0] = '\0';
     safe_copy(doc->path, sizeof(doc->path), label ? label : "<buffer>");
 
     (void)elfo_buf_init(&doc->buf, data, size);
     doc->file_size = size;
-    doc->status = elfo_inspect_full(&doc->buf,
-                                    &doc->hdr,
-                                    doc->phdrs,
-                                    ELFO_MAX_SANE_PHNUM,
-                                    &doc->phdr_count,
-                                    &doc->summary,
-                                    doc->shdrs,
-                                    ELFO_TUI_MAX_SHDRS,
-                                    &doc->shdr_count,
-                                    &doc->sec_summary,
-                                    &doc->findings);
+    doc->status = elfo_inspect_complete(&doc->buf,
+                                        &doc->hdr,
+                                        doc->phdrs,
+                                        ELFO_MAX_SANE_PHNUM,
+                                        &doc->phdr_count,
+                                        &doc->summary,
+                                        doc->shdrs,
+                                        ELFO_TUI_MAX_SHDRS,
+                                        &doc->shdr_count,
+                                        &doc->sec_summary,
+                                        doc->syms,
+                                        ELFO_TUI_MAX_SYMS,
+                                        &doc->sym_count,
+                                        doc->relocs,
+                                        ELFO_TUI_MAX_RELOCS,
+                                        &doc->reloc_count,
+                                        &doc->sym_summary,
+                                        &doc->findings);
     doc->header_decoded = (size >= ELFO_EHDR64_SIZE) &&
                           (doc->hdr.ei_magic[0] == 0x7Fu) &&
                           (doc->hdr.ei_magic[1] == (uint8_t)'E') &&
@@ -197,6 +207,7 @@ static size_t view_max_items(const ElfoTuiDocument *doc, ElfoTuiView view) {
     case ELFO_VIEW_HEADER:   return 8u;
     case ELFO_VIEW_SEGMENTS: return doc->phdr_count;
     case ELFO_VIEW_SECTIONS: return doc->shdr_count;
+    case ELFO_VIEW_SYMBOLS:  return doc->sym_count + doc->reloc_count + 4u;
     case ELFO_VIEW_SECURITY: return doc->findings.count;
     case ELFO_VIEW_HEX:      return (doc->buf.size + 15u) / 16u;
     default:                 return 0u;
@@ -417,8 +428,26 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
         case '1': st->active_view = ELFO_VIEW_HEADER;   st->focused_pane = ELFO_PANE_RIGHT; return true;
         case '2': st->active_view = ELFO_VIEW_SEGMENTS; st->focused_pane = ELFO_PANE_RIGHT; return true;
         case '3': st->active_view = ELFO_VIEW_SECTIONS; st->focused_pane = ELFO_PANE_RIGHT; return true;
-        case '4': st->active_view = ELFO_VIEW_SECURITY; st->focused_pane = ELFO_PANE_RIGHT; return true;
-        case '5': st->active_view = ELFO_VIEW_HEX;      st->focused_pane = ELFO_PANE_RIGHT; return true;
+        case '4': st->active_view = ELFO_VIEW_SYMBOLS;  st->focused_pane = ELFO_PANE_RIGHT; return true;
+        case '5': st->active_view = ELFO_VIEW_SECURITY; st->focused_pane = ELFO_PANE_RIGHT; return true;
+        case '6': st->active_view = ELFO_VIEW_HEX;      st->focused_pane = ELFO_PANE_RIGHT; return true;
+        case 's':
+        case 'S':
+            if (st->active_view != ELFO_VIEW_SYMBOLS) {
+                st->active_view = ELFO_VIEW_SYMBOLS;
+                st->focused_pane = ELFO_PANE_RIGHT;
+            } else {
+                st->sym_filter = (st->sym_filter + 1) % 3;
+                st->scroll_y[ELFO_VIEW_SYMBOLS] = 0u;
+            }
+            if (st->sym_filter == 0) {
+                safe_copy(st->status_msg, sizeof(st->status_msg), "Symbols view: ALL (symbols + relocations)");
+            } else if (st->sym_filter == 1) {
+                safe_copy(st->status_msg, sizeof(st->status_msg), "Symbols view: SYMBOLS ONLY");
+            } else {
+                safe_copy(st->status_msg, sizeof(st->status_msg), "Symbols view: RELOCATIONS ONLY");
+            }
+            return true;
         case 'j':
             scroll_view(doc, st, 1);
             return true;
@@ -491,6 +520,10 @@ static void render_plain_fallback(FILE *out, const ElfoTuiDocument *doc) {
                 (unsigned long long)p->p_filesz,
                 (unsigned long long)p->p_memsz);
     }
+    fprintf(out, "Symbols  : symtab=%u dynsym=%u def=%u undef=%u | relocs: RELA=%u REL=%u\n",
+            doc->sym_summary.symtab_count, doc->sym_summary.dynsym_count,
+            doc->sym_summary.defined_count, doc->sym_summary.undef_count,
+            doc->sym_summary.rela_count, doc->sym_summary.rel_count);
     fprintf(out, "Findings : %zu error(s), %zu security, %zu warning(s)\n",
             doc->findings.error_count, doc->findings.security_count,
             doc->findings.warn_count);
@@ -502,7 +535,7 @@ static void render_plain_fallback(FILE *out, const ElfoTuiDocument *doc) {
 }
 
 int elfo_tui_run(const char *initial_path, bool force_text_fallback) {
-    ElfoTuiDocument doc;
+    static ElfoTuiDocument doc;
     elfo_tui_doc_init(&doc);
     if (initial_path && initial_path[0] != '\0') {
         (void)elfo_tui_doc_load_file(&doc, initial_path, NULL);

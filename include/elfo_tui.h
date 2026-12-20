@@ -9,15 +9,18 @@
 #define ELFO_TUI_MAX_PATH_LEN     260u
 #define ELFO_TUI_FINDINGS_CAP     256u
 #define ELFO_TUI_MAX_SHDRS        512u
+#define ELFO_TUI_MAX_SYMS         1024u
+#define ELFO_TUI_MAX_RELOCS       1024u
 #define ELFO_TUI_MAX_FILE_BYTES   (64ULL * 1024ULL * 1024ULL)
 
 typedef enum {
     ELFO_VIEW_HEADER = 0,
     ELFO_VIEW_SEGMENTS = 1,
     ELFO_VIEW_SECTIONS = 2,
-    ELFO_VIEW_SECURITY = 3,
-    ELFO_VIEW_HEX = 4,
-    ELFO_VIEW_COUNT = 5
+    ELFO_VIEW_SYMBOLS = 3,
+    ELFO_VIEW_SECURITY = 4,
+    ELFO_VIEW_HEX = 5,
+    ELFO_VIEW_COUNT = 6
 } ElfoTuiView;
 
 typedef enum {
@@ -39,6 +42,11 @@ typedef struct {
     ElfoShdr           shdrs[ELFO_TUI_MAX_SHDRS];
     size_t             shdr_count;
     ElfoSectionSummary sec_summary;
+    ElfoSym            syms[ELFO_TUI_MAX_SYMS];
+    size_t             sym_count;
+    ElfoReloc          relocs[ELFO_TUI_MAX_RELOCS];
+    size_t             reloc_count;
+    ElfoSymbolSummary  sym_summary;
     ElfoFinding        findings_storage[ELFO_TUI_FINDINGS_CAP];
     ElfoFindingList    findings;
     ElfoStatus         status;
@@ -56,6 +64,7 @@ typedef struct {
     ElfoTuiPane focused_pane;
     size_t      selected_seg;
     size_t      selected_sec;
+    int         sym_filter; /* 0 = all (syms+relocs), 1 = symbols, 2 = relocs */
     size_t      scroll_y[ELFO_VIEW_COUNT];
     uint64_t    hex_offset;
     bool        prompt_open;

@@ -9,15 +9,21 @@
 extern "C" {
 #endif
 
-#define ELFOSCOPE_VERSION_STRING "0.2.0"
+#define ELFOSCOPE_VERSION_STRING "0.3.0"
 
 /* ELF64 layout constants (System V ABI / Linux x86-64) */
 #define ELFO_EHDR64_SIZE         64u
 #define ELFO_PHDR64_SIZE         56u
 #define ELFO_SHDR64_SIZE         64u
+#define ELFO_SYM64_SIZE          24u
+#define ELFO_REL64_SIZE          16u
+#define ELFO_RELA64_SIZE         24u
 #define ELFO_MAX_SANE_PHNUM      1024u
 #define ELFO_MAX_SANE_SHNUM      4096u
+#define ELFO_MAX_SANE_SYMS       16384u
+#define ELFO_MAX_SANE_RELOCS     16384u
 #define ELFO_PN_XNUM             0xFFFFu
+#define ELFO_STN_UNDEF           0u
 
 #define ELFO_SHN_UNDEF           0u
 #define ELFO_SHN_LORESERVE       0xFF00u
@@ -100,6 +106,69 @@ extern "C" {
 #define ELFO_SHF_GROUP           0x200ULL
 #define ELFO_SHF_TLS             0x400ULL
 
+/* Symbol binding (st_info >> 4) */
+#define ELFO_STB_LOCAL           0u
+#define ELFO_STB_GLOBAL          1u
+#define ELFO_STB_WEAK            2u
+#define ELFO_STB_LOOS            10u
+#define ELFO_STB_HIOS            12u
+#define ELFO_STB_LOPROC          13u
+#define ELFO_STB_HIPROC          15u
+
+/* Symbol type (st_info & 0xf) */
+#define ELFO_STT_NOTYPE          0u
+#define ELFO_STT_OBJECT          1u
+#define ELFO_STT_FUNC            2u
+#define ELFO_STT_SECTION         3u
+#define ELFO_STT_FILE            4u
+#define ELFO_STT_COMMON          5u
+#define ELFO_STT_TLS             6u
+#define ELFO_STT_LOOS            10u
+#define ELFO_STT_GNU_IFUNC       10u
+#define ELFO_STT_HIOS            12u
+#define ELFO_STT_LOPROC          13u
+#define ELFO_STT_HIPROC          15u
+
+/* Symbol visibility (st_other & 0x3) */
+#define ELFO_STV_DEFAULT         0u
+#define ELFO_STV_INTERNAL        1u
+#define ELFO_STV_HIDDEN          2u
+#define ELFO_STV_PROTECTED       3u
+
+/* x86-64 relocation types (r_info & 0xffffffff) */
+#define ELFO_R_X86_64_NONE           0u
+#define ELFO_R_X86_64_64             1u
+#define ELFO_R_X86_64_PC32           2u
+#define ELFO_R_X86_64_GOT32          3u
+#define ELFO_R_X86_64_PLT32          4u
+#define ELFO_R_X86_64_COPY           5u
+#define ELFO_R_X86_64_GLOB_DAT       6u
+#define ELFO_R_X86_64_JUMP_SLOT      7u
+#define ELFO_R_X86_64_RELATIVE       8u
+#define ELFO_R_X86_64_GOTPCREL       9u
+#define ELFO_R_X86_64_32             10u
+#define ELFO_R_X86_64_32S            11u
+#define ELFO_R_X86_64_16             12u
+#define ELFO_R_X86_64_PC16           13u
+#define ELFO_R_X86_64_8              14u
+#define ELFO_R_X86_64_PC8            15u
+#define ELFO_R_X86_64_DTPMOD64       16u
+#define ELFO_R_X86_64_DTPOFF64       17u
+#define ELFO_R_X86_64_TPOFF64        18u
+#define ELFO_R_X86_64_TLSGD          19u
+#define ELFO_R_X86_64_TLSLD          20u
+#define ELFO_R_X86_64_DTPOFF32       21u
+#define ELFO_R_X86_64_GOTTPOFF       22u
+#define ELFO_R_X86_64_TPOFF32        23u
+#define ELFO_R_X86_64_PC64           24u
+#define ELFO_R_X86_64_GOTOFF64       25u
+#define ELFO_R_X86_64_GOTPC32        26u
+#define ELFO_R_X86_64_SIZE32         32u
+#define ELFO_R_X86_64_SIZE64         33u
+#define ELFO_R_X86_64_IRELATIVE      37u
+#define ELFO_R_X86_64_GOTPCRELX      41u
+#define ELFO_R_X86_64_REX_GOTPCRELX  42u
+
 typedef enum {
     ELFO_OK = 0,
     ELFO_ERR_INVALID_ARG = -1,
@@ -116,7 +185,9 @@ typedef enum {
     ELFO_ERR_OUT_OF_BOUNDS = -12,
     ELFO_ERR_BAD_PHDR = -13,
     ELFO_ERR_CAPACITY = -14,
-    ELFO_ERR_BAD_SHDR = -15
+    ELFO_ERR_BAD_SHDR = -15,
+    ELFO_ERR_BAD_SYM = -16,
+    ELFO_ERR_BAD_RELOC = -17
 } ElfoStatus;
 
 typedef enum {
@@ -223,6 +294,63 @@ typedef struct {
 } ElfoSectionSummary;
 
 typedef struct {
+    uint32_t index;
+    uint32_t section_index;
+    uint32_t st_name;
+    char     name[96];
+    uint8_t  st_info;
+    uint8_t  bind;
+    uint8_t  type;
+    uint8_t  st_other;
+    uint8_t  visibility;
+    uint16_t st_shndx;
+    uint32_t resolved_shndx;
+    uint64_t st_value;
+    uint64_t st_size;
+    bool     is_defined;
+    bool     is_undef;
+    bool     is_common;
+    bool     is_abs;
+    bool     is_local;
+    bool     is_global;
+    bool     is_weak;
+    bool     is_dynamic;
+    bool     uses_xindex;
+} ElfoSym;
+
+typedef struct {
+    uint32_t index;
+    uint32_t section_index;
+    uint32_t target_shndx;
+    uint32_t symtab_shndx;
+    bool     is_rela;
+    uint64_t r_offset;
+    uint64_t r_info;
+    uint32_t sym_idx;
+    uint32_t r_type;
+    int64_t  r_addend;
+    char     sym_name[96];
+    bool     sym_resolved;
+    char     section_name[64];
+    char     target_name[64];
+} ElfoReloc;
+
+typedef struct {
+    uint32_t symtab_count;
+    uint32_t dynsym_count;
+    uint32_t defined_count;
+    uint32_t undef_count;
+    uint32_t local_count;
+    uint32_t global_count;
+    uint32_t weak_count;
+    uint32_t common_count;
+    uint32_t abs_count;
+    uint32_t rela_count;
+    uint32_t rel_count;
+    uint32_t unresolved_reloc_count;
+} ElfoSymbolSummary;
+
+typedef struct {
     ElfoSeverity severity;
     ElfoStatus   status;
     int32_t      segment_index; /* -1 when not tied to a specific program header */
@@ -277,6 +405,10 @@ const char *elfo_ptype_str(uint32_t p_type);
 void        elfo_pflags_str(uint32_t p_flags, char out[4]);
 const char *elfo_shtype_str(uint32_t sh_type);
 void        elfo_shflags_str(uint64_t sh_flags, char out[8]);
+const char *elfo_sym_bind_str(uint8_t bind);
+const char *elfo_sym_type_str(uint8_t type);
+const char *elfo_sym_vis_str(uint8_t vis);
+const char *elfo_x86_64_reloc_str(uint32_t r_type);
 
 /* ELF64 header parser (elf_header.c) */
 ElfoStatus elfo_parse_header(const ElfoBuffer *buf,
@@ -347,6 +479,48 @@ ElfoStatus elfo_inspect_full(const ElfoBuffer *buf,
                              size_t *out_shdr_count,
                              ElfoSectionSummary *out_sec_summary,
                              ElfoFindingList *findings);
+
+/* ELF64 symbol tables & x86-64 relocations (elf_symbol.c) */
+ElfoStatus elfo_parse_symbols(const ElfoBuffer *buf,
+                              const ElfoHeader *hdr,
+                              const ElfoShdr *shdrs,
+                              size_t shdr_count,
+                              ElfoSym *out_syms,
+                              size_t sym_capacity,
+                              size_t *out_sym_count,
+                              ElfoSymbolSummary *out_summary,
+                              ElfoFindingList *findings);
+
+ElfoStatus elfo_parse_relocations(const ElfoBuffer *buf,
+                                  const ElfoHeader *hdr,
+                                  const ElfoShdr *shdrs,
+                                  size_t shdr_count,
+                                  const ElfoSym *syms,
+                                  size_t sym_count,
+                                  ElfoReloc *out_relocs,
+                                  size_t reloc_capacity,
+                                  size_t *out_reloc_count,
+                                  ElfoSymbolSummary *io_summary,
+                                  ElfoFindingList *findings);
+
+ElfoStatus elfo_inspect_complete(const ElfoBuffer *buf,
+                                 ElfoHeader *out_hdr,
+                                 ElfoPhdr *out_phdrs,
+                                 size_t phdr_capacity,
+                                 size_t *out_phdr_count,
+                                 ElfoProgramSummary *out_summary,
+                                 ElfoShdr *out_shdrs,
+                                 size_t shdr_capacity,
+                                 size_t *out_shdr_count,
+                                 ElfoSectionSummary *out_sec_summary,
+                                 ElfoSym *out_syms,
+                                 size_t sym_capacity,
+                                 size_t *out_sym_count,
+                                 ElfoReloc *out_relocs,
+                                 size_t reloc_capacity,
+                                 size_t *out_reloc_count,
+                                 ElfoSymbolSummary *out_sym_summary,
+                                 ElfoFindingList *findings);
 
 #ifdef __cplusplus
 }

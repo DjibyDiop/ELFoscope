@@ -124,11 +124,11 @@ int main(void) {
         elfo_tui_doc_free(&doc);
     }
 
-    /* 3. Rendering all 5 views + Enter jump from Segments -> Hex + invalid ELF */
+    /* 3. Rendering all 6 views + Enter jump from Segments -> Hex + invalid ELF */
     {
         uint8_t elf_bytes[256];
         size_t sz = build_sample_elf(elf_bytes, sizeof(elf_bytes));
-        ElfoTuiDocument doc;
+        static ElfoTuiDocument doc;
         elfo_tui_doc_init(&doc);
         CHECK(elfo_tui_doc_load_buffer(&doc, "sample.elf", elf_bytes, sz), "load valid sample ELF");
         CHECK(doc.status == ELFO_OK && doc.phdr_count == 2u, "TUI doc delegates directly to core parser");
@@ -138,7 +138,7 @@ int main(void) {
         static char frame[65536];
         size_t flen = 0u;
 
-        for (char k = '1'; k <= '5'; k++) {
+        for (char k = '1'; k <= '6'; k++) {
             ElfoInputEvent ev = { ELFO_KEY_CHAR, k, 0, 0 };
             CHECK(elfo_tui_handle_event(&doc, &st, &ev, NULL, NULL), "view key accepted");
             CHECK(elfo_tui_render_frame(&doc, &st, frame, sizeof(frame), &flen) == 0 && flen > 100u,
@@ -160,12 +160,28 @@ int main(void) {
               strstr(frame, "Sections Explorer") != NULL,
               "Sections Explorer title renders");
 
-        /* Real PIE fixture section decoding + Enter jump in TUI */
-        ElfoTuiDocument real_doc;
+        /* Real PIE fixture section, symbol & relocation decoding + Enter jump in TUI */
+        static ElfoTuiDocument real_doc;
         elfo_tui_doc_init(&real_doc);
         if (elfo_tui_doc_load_file(&real_doc, "tests/fixtures/real_pie.elf", NULL)) {
             ElfoTuiState rst;
             elfo_tui_state_init(&rst, 110, 32);
+            rst.active_view = ELFO_VIEW_SYMBOLS;
+            CHECK(real_doc.sym_count > 5u && real_doc.reloc_count > 0u,
+                  "TUI decoded real ELF symbols and relocations");
+            CHECK(elfo_tui_render_frame(&real_doc, &rst, frame, sizeof(frame), &flen) == 0 &&
+                  strstr(frame, "Symbols & Relocations") != NULL &&
+                  strstr(frame, "SymTab=") != NULL,
+                  "Symbols & Relocations view renders summary and symbols");
+            ElfoInputEvent sev = { ELFO_KEY_CHAR, 's', 0, 0 };
+            CHECK(elfo_tui_handle_event(&real_doc, &rst, &sev, NULL, NULL) && rst.sym_filter == 1,
+                  "s key toggles to SYMBOLS ONLY filter");
+            CHECK(elfo_tui_handle_event(&real_doc, &rst, &sev, NULL, NULL) && rst.sym_filter == 2,
+                  "s key toggles to RELOCATIONS ONLY filter");
+            CHECK(elfo_tui_render_frame(&real_doc, &rst, frame, sizeof(frame), &flen) == 0 &&
+                  strstr(frame, "R_X86_64_") != NULL,
+                  "Symbols & Relocations view renders x86-64 relocations");
+
             rst.active_view = ELFO_VIEW_SECTIONS;
             CHECK(real_doc.shdr_count > 5u, "TUI decoded real ELF section headers");
             CHECK(elfo_tui_render_frame(&real_doc, &rst, frame, sizeof(frame), &flen) == 0 &&
