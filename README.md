@@ -5,20 +5,20 @@
 
 ELFoscope is a standalone, zero-dependency C11 library and CLI tool for inspecting and structurally validating ELF binaries without ever loading or executing them.
 
-## Scope (v0.1)
+## Scope (v0.2)
 
 - **Format**: ELF64, little-endian (`ELFDATA2LSB`), Linux x86-64 (`EM_X86_64`)
 - **Features**:
   - Safe bounded ELF64 identification & header parsing (`e_ident`, `Elf64_Ehdr`)
   - Program header decoding & `PT_LOAD` segment analysis
-  - Overflow-checked offset/size/virtual-address boundary verification
-  - Structural checks: truncation, magic/class/endianness/machine mismatches, oversized tables, `p_filesz > p_memsz`, non-power-of-two `p_align`, `p_vaddr % p_align != p_offset % p_align`, overlapping `PT_LOAD` ranges
-  - Security checks: `W^X` (`PF_W | PF_X`) segment detection, executable `PT_GNU_STACK` detection
-  - Human-readable terminal output and `--json` output
+  - Section Header Table explorer (`Elf64_Shdr`), `.shstrtab` & `STRTAB` string decoding, `PROGBITS`/`NOBITS`/`SYMTAB`/`DYNSYM`/`RELA`/`REL`, and `SHN_XINDEX` extended section numbering
+  - Overflow-checked offset/size/virtual-address boundary, alignment, link, entry-size, and overlap verification
+  - Security checks: `W^X` (`PF_W | PF_X`) segments, `SHF_WRITE | SHF_EXECINSTR` ALLOC sections, executable `PT_GNU_STACK`
+  - Human-readable CLI, `--json` output, and Blinkenlights-inspired interactive `tui`
   - Zero `malloc` required in the core parser API
 - **Not Yet Implemented**:
   - ELF32, big-endian, non-x86-64 architectures
-  - Section headers, symbol tables, and relocation decoding
+  - Full symbol table & x86-64 relocation decoding (Mission 003)
 
 ## Build & Test
 

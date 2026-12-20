@@ -42,19 +42,25 @@ static bool inspect_loaded_bytes(ElfoTuiDocument *doc,
     elfo_findings_init(&doc->findings, doc->findings_storage, ELFO_TUI_FINDINGS_CAP);
     memset(&doc->hdr, 0, sizeof(doc->hdr));
     memset(&doc->summary, 0, sizeof(doc->summary));
+    memset(&doc->sec_summary, 0, sizeof(doc->sec_summary));
     doc->phdr_count = 0u;
+    doc->shdr_count = 0u;
     doc->load_error[0] = '\0';
     safe_copy(doc->path, sizeof(doc->path), label ? label : "<buffer>");
 
     (void)elfo_buf_init(&doc->buf, data, size);
     doc->file_size = size;
-    doc->status = elfo_inspect_buffer(&doc->buf,
-                                      &doc->hdr,
-                                      doc->phdrs,
-                                      ELFO_MAX_SANE_PHNUM,
-                                      &doc->phdr_count,
-                                      &doc->summary,
-                                      &doc->findings);
+    doc->status = elfo_inspect_full(&doc->buf,
+                                    &doc->hdr,
+                                    doc->phdrs,
+                                    ELFO_MAX_SANE_PHNUM,
+                                    &doc->phdr_count,
+                                    &doc->summary,
+                                    doc->shdrs,
+                                    ELFO_TUI_MAX_SHDRS,
+                                    &doc->shdr_count,
+                                    &doc->sec_summary,
+                                    &doc->findings);
     doc->header_decoded = (size >= ELFO_EHDR64_SIZE) &&
                           (doc->hdr.ei_magic[0] == 0x7Fu) &&
                           (doc->hdr.ei_magic[1] == (uint8_t)'E') &&
@@ -190,7 +196,7 @@ static size_t view_max_items(const ElfoTuiDocument *doc, ElfoTuiView view) {
     switch (view) {
     case ELFO_VIEW_HEADER:   return 8u;
     case ELFO_VIEW_SEGMENTS: return doc->phdr_count;
-    case ELFO_VIEW_SECTIONS: return 6u;
+    case ELFO_VIEW_SECTIONS: return doc->shdr_count;
     case ELFO_VIEW_SECURITY: return doc->findings.count;
     case ELFO_VIEW_HEX:      return (doc->buf.size + 15u) / 16u;
     default:                 return 0u;
@@ -214,6 +220,26 @@ static void scroll_view(const ElfoTuiDocument *doc, ElfoTuiState *st, int delta)
             st->scroll_y[ELFO_VIEW_SEGMENTS] = st->selected_seg;
         } else if (st->selected_seg >= st->scroll_y[ELFO_VIEW_SEGMENTS] + 6u) {
             st->scroll_y[ELFO_VIEW_SEGMENTS] = st->selected_seg - 5u;
+        }
+        return;
+    }
+
+    if (st->active_view == ELFO_VIEW_SECTIONS) {
+        if (doc->shdr_count == 0u) {
+            return;
+        }
+        if (delta < 0) {
+            size_t d = (size_t)(-delta);
+            st->selected_sec = (st->selected_sec > d) ? (st->selected_sec - d) : 0u;
+        } else if (delta > 0) {
+            size_t d = (size_t)delta;
+            size_t n = st->selected_sec + d;
+            st->selected_sec = (n < doc->shdr_count) ? n : (doc->shdr_count - 1u);
+        }
+        if (st->selected_sec < st->scroll_y[ELFO_VIEW_SECTIONS]) {
+            st->scroll_y[ELFO_VIEW_SECTIONS] = st->selected_sec;
+        } else if (st->selected_sec >= st->scroll_y[ELFO_VIEW_SECTIONS] + 6u) {
+            st->scroll_y[ELFO_VIEW_SECTIONS] = st->selected_sec - 5u;
         }
         return;
     }
@@ -275,6 +301,7 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
             if (st->prompt_len > 0u && open_fn) {
                 if (open_fn(doc, st->prompt_buf, open_ctx)) {
                     st->selected_seg = 0u;
+                    st->selected_sec = 0u;
                     st->hex_offset = 0ULL;
                     memset(st->scroll_y, 0, sizeof(st->scroll_y));
                     snprintf(st->status_msg, sizeof(st->status_msg), "Loaded %.145s", doc->path);
@@ -314,11 +341,17 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
     case ELFO_KEY_HOME:
         st->scroll_y[st->active_view] = 0u;
         st->selected_seg = 0u;
+        st->selected_sec = 0u;
         st->hex_offset = 0ULL;
         return true;
     case ELFO_KEY_END:
         if (st->active_view == ELFO_VIEW_SEGMENTS && doc->phdr_count > 0u) {
             st->selected_seg = doc->phdr_count - 1u;
+        } else if (st->active_view == ELFO_VIEW_SECTIONS && doc->shdr_count > 0u) {
+            st->selected_sec = doc->shdr_count - 1u;
+            if (st->selected_sec >= 6u) {
+                st->scroll_y[ELFO_VIEW_SECTIONS] = st->selected_sec - 5u;
+            }
         } else if (st->active_view == ELFO_VIEW_HEX && doc->buf.size > 0u) {
             st->hex_offset = ((uint64_t)doc->buf.size - 1ULL) & ~15ULL;
         }
@@ -333,6 +366,24 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
                      "Hex jumped to seg #%u offset 0x%llx",
                      doc->phdrs[st->selected_seg].index,
                      (unsigned long long)seg_off);
+            return true;
+        }
+        if (st->active_view == ELFO_VIEW_SECTIONS && st->selected_sec < doc->shdr_count) {
+            const ElfoShdr *sec = &doc->shdrs[st->selected_sec];
+            if (sec->sh_type == ELFO_SHT_NOBITS || sec->sh_type == ELFO_SHT_NULL) {
+                snprintf(st->status_msg, sizeof(st->status_msg),
+                         "Section #%u (%.24s) %s has no file bytes",
+                         sec->index, sec->name[0] ? sec->name : "<none>",
+                         elfo_shtype_str(sec->sh_type));
+                return true;
+            }
+            st->hex_offset = sec->sh_offset & ~15ULL;
+            st->active_view = ELFO_VIEW_HEX;
+            st->focused_pane = ELFO_PANE_RIGHT;
+            snprintf(st->status_msg, sizeof(st->status_msg),
+                     "Hex jumped to sec #%u (%.24s) offset 0x%llx",
+                     sec->index, sec->name[0] ? sec->name : "<none>",
+                     (unsigned long long)sec->sh_offset);
             return true;
         }
         return false;

@@ -166,8 +166,10 @@ static void render_left_overview(FbWriter *w,
             snprintf(bufs[5], sizeof(bufs[5]), "Entry  : 0x%016llx", (unsigned long long)eh->e_entry);
             snprintf(bufs[6], sizeof(bufs[6]), "Phdrs  : %u @ 0x%llx (%u B)",
                      eh->e_phnum, (unsigned long long)eh->e_phoff, eh->e_phentsize);
-            snprintf(bufs[7], sizeof(bufs[7]), "Shdrs  : %u @ 0x%llx (strndx=%u)",
-                     eh->e_shnum, (unsigned long long)eh->e_shoff, eh->e_shstrndx);
+            snprintf(bufs[7], sizeof(bufs[7]), "Shdrs  : %u @ 0x%llx (str=%u)",
+                     doc->sec_summary.effective_shnum > 0u ? doc->sec_summary.effective_shnum : eh->e_shnum,
+                     (unsigned long long)eh->e_shoff,
+                     doc->sec_summary.effective_shstrndx);
             snprintf(bufs[8], sizeof(bufs[8]), "SecCnt : err=%zu sec=%zu warn=%zu",
                      doc->findings.error_count, doc->findings.security_count,
                      doc->findings.warn_count);
@@ -198,7 +200,7 @@ static void render_right_detail(FbWriter *w,
     static const char *const view_titles[ELFO_VIEW_COUNT] = {
         "[ 1:Header Detail ]",
         "[ 2:Segments (PT_LOAD/Phdr) ]",
-        "[ 3:Sections (Ehdr Metadata) ]",
+        "[ 3:Sections Explorer (Shdr) ]",
         "[ 4:Security & Findings ]",
         "[ 5:Hex View ]"
     };
@@ -293,20 +295,37 @@ static void render_right_detail(FbWriter *w,
         if (!doc->header_decoded) {
             fb_write_padded(w, r + 1 + row++, c + 1, inner_w,
                             "ELF64 header unavailable.");
+        } else if (doc->shdr_count == 0u) {
+            snprintf(line, sizeof(line),
+                     "No section headers decoded (e_shoff=0x%llx, e_shnum=%u).",
+                     (unsigned long long)doc->hdr.e_shoff, doc->hdr.e_shnum);
+            fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
         } else {
-            const ElfoHeader *eh = &doc->hdr;
-            char srows[6][128];
-            snprintf(srows[0], sizeof(srows[0]), "Section Header Table (raw Ehdr fields):");
-            snprintf(srows[1], sizeof(srows[1]), "  e_shoff     : 0x%016llx",
-                     (unsigned long long)eh->e_shoff);
-            snprintf(srows[2], sizeof(srows[2]), "  e_shentsize : %u bytes", eh->e_shentsize);
-            snprintf(srows[3], sizeof(srows[3]), "  e_shnum     : %u", eh->e_shnum);
-            snprintf(srows[4], sizeof(srows[4]), "  e_shstrndx  : %u", eh->e_shstrndx);
-            snprintf(srows[5], sizeof(srows[5]),
-                     "Note: Section table decoding (.text/.symtab/.strtab) is out of v0.1 scope.");
+            snprintf(line, sizeof(line),
+                     "#   NAME              TYPE          FLG     OFFSET     ADDR               SIZE       LK");
+            fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
             size_t start = st->scroll_y[ELFO_VIEW_SECTIONS];
-            for (size_t i = start; i < 6u && row < inner_h; i++) {
-                fb_write_padded(w, r + 1 + row++, c + 1, inner_w, srows[i]);
+            for (size_t i = start; i < doc->shdr_count && row < inner_h; i++) {
+                const ElfoShdr *s = &doc->shdrs[i];
+                char flg[8];
+                elfo_shflags_str(s->sh_flags, flg);
+                snprintf(line, sizeof(line),
+                         "%-3u %-17.17s %-13.13s %-7s 0x%08llx 0x%016llx 0x%08llx %u",
+                         s->index,
+                         s->name[0] ? s->name : "<unnamed>",
+                         elfo_shtype_str(s->sh_type),
+                         flg,
+                         (unsigned long long)s->sh_offset,
+                         (unsigned long long)s->sh_addr,
+                         (unsigned long long)s->sh_size,
+                         s->sh_link);
+                if (i == st->selected_sec) {
+                    fb_append(w, "\x1b[7m");
+                    fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+                    fb_append(w, "\x1b[0m");
+                } else {
+                    fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+                }
             }
         }
     } else if (st->active_view == ELFO_VIEW_SECURITY) {

@@ -154,6 +154,45 @@ int main(void) {
         CHECK(elfo_tui_handle_event(&doc, &st, &enter_ev, NULL, NULL), "Enter on segment jumps to Hex");
         CHECK(st.active_view == ELFO_VIEW_HEX && st.hex_offset == 0ULL, "Hex view active at segment offset");
 
+        /* Sections Explorer View 3 render + selection + Enter -> Hex */
+        st.active_view = ELFO_VIEW_SECTIONS;
+        CHECK(elfo_tui_render_frame(&doc, &st, frame, sizeof(frame), &flen) == 0 &&
+              strstr(frame, "Sections Explorer") != NULL,
+              "Sections Explorer title renders");
+
+        /* Real PIE fixture section decoding + Enter jump in TUI */
+        ElfoTuiDocument real_doc;
+        elfo_tui_doc_init(&real_doc);
+        if (elfo_tui_doc_load_file(&real_doc, "tests/fixtures/real_pie.elf", NULL)) {
+            ElfoTuiState rst;
+            elfo_tui_state_init(&rst, 110, 32);
+            rst.active_view = ELFO_VIEW_SECTIONS;
+            CHECK(real_doc.shdr_count > 5u, "TUI decoded real ELF section headers");
+            CHECK(elfo_tui_render_frame(&real_doc, &rst, frame, sizeof(frame), &flen) == 0 &&
+                  strstr(frame, "PROGBITS") != NULL,
+                  "Sections Explorer renders decoded section table entries");
+            size_t text_idx = 0u;
+            for (size_t si = 0u; si < real_doc.shdr_count; si++) {
+                if (strcmp(real_doc.shdrs[si].name, ".text") == 0) {
+                    text_idx = si;
+                    break;
+                }
+            }
+            ElfoInputEvent down_ev = { ELFO_KEY_DOWN, 0, 0, 0 };
+            for (size_t step = 0u; step < text_idx; step++) {
+                (void)elfo_tui_handle_event(&real_doc, &rst, &down_ev, NULL, NULL);
+            }
+            CHECK(rst.selected_sec == text_idx, "Down key navigates to .text section");
+            CHECK(elfo_tui_render_frame(&real_doc, &rst, frame, sizeof(frame), &flen) == 0 &&
+                  strstr(frame, ".text") != NULL,
+                  "Sections Explorer renders .text section name after scroll");
+            CHECK(elfo_tui_handle_event(&real_doc, &rst, &enter_ev, NULL, NULL) &&
+                  rst.active_view == ELFO_VIEW_HEX &&
+                  rst.hex_offset == (real_doc.shdrs[text_idx].sh_offset & ~15ULL),
+                  "Enter on .text section jumps Hex view to .text offset");
+        }
+        elfo_tui_doc_free(&real_doc);
+
         /* Small terminal render */
         st.term_cols = 50;
         st.term_rows = 12;

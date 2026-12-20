@@ -8,6 +8,7 @@
 #define ELFO_TUI_MIN_ROWS         18
 #define ELFO_TUI_MAX_PATH_LEN     260u
 #define ELFO_TUI_FINDINGS_CAP     256u
+#define ELFO_TUI_MAX_SHDRS        512u
 #define ELFO_TUI_MAX_FILE_BYTES   (64ULL * 1024ULL * 1024ULL)
 
 typedef enum {
@@ -35,6 +36,9 @@ typedef struct {
     ElfoPhdr           phdrs[ELFO_MAX_SANE_PHNUM];
     size_t             phdr_count;
     ElfoProgramSummary summary;
+    ElfoShdr           shdrs[ELFO_TUI_MAX_SHDRS];
+    size_t             shdr_count;
+    ElfoSectionSummary sec_summary;
     ElfoFinding        findings_storage[ELFO_TUI_FINDINGS_CAP];
     ElfoFindingList    findings;
     ElfoStatus         status;
@@ -51,6 +55,7 @@ typedef struct {
     ElfoTuiView active_view;
     ElfoTuiPane focused_pane;
     size_t      selected_seg;
+    size_t      selected_sec;
     size_t      scroll_y[ELFO_VIEW_COUNT];
     uint64_t    hex_offset;
     bool        prompt_open;

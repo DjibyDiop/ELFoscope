@@ -5,30 +5,38 @@ CC="${1:-gcc}"
 BUILD_DIR="${2:-build}"
 BIN="${BUILD_DIR}/elfoscope"
 
-echo "=== Running ELFoscope C unit tests (${CC}) ==="
-"${BUILD_DIR}/test_header"
-"${BUILD_DIR}/test_program"
-"${BUILD_DIR}/test_validate"
-"${BUILD_DIR}/test_tui"
-
 echo "=== Building real ELF64 fixtures (${CC}) ==="
 "${CC}" -O2 -Wall -Wextra tests/fixtures/hello_fixture.c -o tests/fixtures/real_pie.elf
 "${CC}" -O2 -no-pie -Wall -Wextra tests/fixtures/hello_fixture.c -o tests/fixtures/real_exec.elf
+"${CC}" -O2 -c -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_rel.o"
 
-for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf; do
+echo "=== Running ELFoscope C unit tests (${CC}) ==="
+"${BUILD_DIR}/test_header"
+"${BUILD_DIR}/test_program"
+"${BUILD_DIR}/test_section"
+"${BUILD_DIR}/test_validate"
+"${BUILD_DIR}/test_tui"
+
+for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf "${BUILD_DIR}/real_rel.o"; do
     echo "--- Testing CLI on ${f} ---"
     "${BIN}" inspect "${f}" > "${BUILD_DIR}/cli_inspect.txt"
     "${BIN}" validate "${f}" > "${BUILD_DIR}/cli_validate.txt"
     "${BIN}" inspect --json "${f}" > "${BUILD_DIR}/cli_inspect.json"
-    "${BUILD_DIR}/example_inspect" "${f}"
+    "${BIN}" inspect "${f}" >/dev/null
+    if [[ "${f}" != "${BUILD_DIR}/real_rel.o" ]]; then
+        "${BUILD_DIR}/example_inspect" "${f}"
+    fi
 
     grep -q '"valid": true' "${BUILD_DIR}/cli_inspect.json"
+    grep -q '"sections":' "${BUILD_DIR}/cli_inspect.json"
 
     if command -v readelf >/dev/null 2>&1; then
         re_entry=$(readelf -h "${f}" | awk '/Entry point address:/ {print $4}')
         re_phnum=$(readelf -h "${f}" | awk '/Number of program headers:/ {print $5}')
+        re_shnum=$(readelf -h "${f}" | awk '/Number of section headers:/ {print $5}')
         elfo_entry=$(awk '/Entry point/ {print $4}' "${BUILD_DIR}/cli_inspect.txt")
         elfo_phdrs=$(awk '/^Program Headers \(/ {gsub(/[^0-9]/, "", $3); print $3}' "${BUILD_DIR}/cli_inspect.txt")
+        elfo_shdrs=$(awk '/^Section Headers \(/ {gsub(/[^0-9]/, "", $3); print $3}' "${BUILD_DIR}/cli_inspect.txt")
         if [[ "${re_entry}" != "${elfo_entry}" ]]; then
             echo "[FAIL] Entry mismatch vs readelf on ${f}: readelf=${re_entry}, elfoscope=${elfo_entry}"
             exit 1
@@ -37,7 +45,11 @@ for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf; do
             echo "[FAIL] Phdr count mismatch vs readelf on ${f}: readelf=${re_phnum}, elfoscope=${elfo_phdrs}"
             exit 1
         fi
-        echo "  [OK] Matched readelf entry=${re_entry}, phdrs=${re_phnum}"
+        if [[ "${re_shnum}" != "${elfo_shdrs}" ]]; then
+            echo "[FAIL] Shdr count mismatch vs readelf on ${f}: readelf=${re_shnum}, elfoscope=${elfo_shdrs}"
+            exit 1
+        fi
+        echo "  [OK] Matched readelf entry=${re_entry}, phdrs=${re_phnum}, shdrs=${re_shnum}"
     fi
 done
 
@@ -128,6 +140,8 @@ os.close(slave)
 chunks = [drain(master, 0.8)]
 os.write(master, b"2")
 chunks.append(drain(master, 0.3))
+os.write(master, b"3")
+chunks.append(drain(master, 0.3))
 os.write(master, b"5")
 chunks.append(drain(master, 0.3))
 os.write(master, b"+")
@@ -147,6 +161,7 @@ assert rc == 0, f"expected rc=0 on 'q' exit, got {rc}"
 assert "\x1b[?1049h" in raw, "missing alt-screen enter"
 assert "\x1b[?1049l" in raw, "missing alt-screen restore on exit"
 assert "7f 45 4c 46" in raw, "missing real ELF hex bytes in view 5"
+assert "Sections Explorer" in raw and "PROGBITS" in raw, "missing decoded sections in view 3"
 with open(os.path.join(build_dir, "tui_demo_pty.raw"), "w", encoding="utf-8") as f:
     f.write(raw)
 print("  [OK] PTY navigation (views 1/2/5, resize '+', SIGWINCH 90x24, clean 'q' exit)")

@@ -80,6 +80,8 @@ const char *elfo_status_str(ElfoStatus status) {
         return "malformed program header";
     case ELFO_ERR_CAPACITY:
         return "caller output array capacity exceeded";
+    case ELFO_ERR_BAD_SHDR:
+        return "malformed section header";
     default:
         return "unknown error";
     }
@@ -232,4 +234,53 @@ void elfo_pflags_str(uint32_t p_flags, char out[4]) {
     out[1] = (p_flags & ELFO_PF_W) ? 'W' : '-';
     out[2] = (p_flags & ELFO_PF_X) ? 'E' : '-';
     out[3] = '\0';
+}
+
+const char *elfo_shtype_str(uint32_t sh_type) {
+    switch (sh_type) {
+    case ELFO_SHT_NULL:          return "NULL";
+    case ELFO_SHT_PROGBITS:      return "PROGBITS";
+    case ELFO_SHT_SYMTAB:        return "SYMTAB";
+    case ELFO_SHT_STRTAB:        return "STRTAB";
+    case ELFO_SHT_RELA:          return "RELA";
+    case ELFO_SHT_HASH:          return "HASH";
+    case ELFO_SHT_DYNAMIC:       return "DYNAMIC";
+    case ELFO_SHT_NOTE:          return "NOTE";
+    case ELFO_SHT_NOBITS:        return "NOBITS";
+    case ELFO_SHT_REL:           return "REL";
+    case ELFO_SHT_SHLIB:         return "SHLIB";
+    case ELFO_SHT_DYNSYM:        return "DYNSYM";
+    case ELFO_SHT_INIT_ARRAY:    return "INIT_ARRAY";
+    case ELFO_SHT_FINI_ARRAY:    return "FINI_ARRAY";
+    case ELFO_SHT_PREINIT_ARRAY: return "PREINIT_ARRAY";
+    case ELFO_SHT_GROUP:         return "GROUP";
+    case ELFO_SHT_SYMTAB_SHNDX:  return "SYMTAB_SHNDX";
+    case ELFO_SHT_GNU_HASH:      return "GNU_HASH";
+    case ELFO_SHT_GNU_VERDEF:    return "VERDEF";
+    case ELFO_SHT_GNU_VERNEED:   return "VERNEED";
+    case ELFO_SHT_GNU_VERSYM:    return "VERSYM";
+    case ELFO_SHT_X86_64_UNWIND: return "X86_64_UNWIND";
+    default:
+        if (sh_type >= 0x60000000u && sh_type <= 0x6FFFFFFFu) {
+            return "OS_SPEC";
+        }
+        if (sh_type >= 0x70000000u && sh_type <= 0x7FFFFFFFu) {
+            return "PROC_SPEC";
+        }
+        return "UNKNOWN";
+    }
+}
+
+void elfo_shflags_str(uint64_t sh_flags, char out[8]) {
+    if (!out) {
+        return;
+    }
+    out[0] = (sh_flags & ELFO_SHF_WRITE)     ? 'W' : '-';
+    out[1] = (sh_flags & ELFO_SHF_ALLOC)     ? 'A' : '-';
+    out[2] = (sh_flags & ELFO_SHF_EXECINSTR) ? 'X' : '-';
+    out[3] = (sh_flags & ELFO_SHF_MERGE)     ? 'M' : '-';
+    out[4] = (sh_flags & ELFO_SHF_STRINGS)   ? 'S' : '-';
+    out[5] = (sh_flags & ELFO_SHF_INFO_LINK) ? 'I' : '-';
+    out[6] = (sh_flags & ELFO_SHF_TLS)       ? 'T' : '-';
+    out[7] = '\0';
 }

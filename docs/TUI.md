@@ -15,11 +15,11 @@ When `stdin`/`stdout` is not a TTY or `TERM=dumb`, `elfoscope tui` automatically
 
 | Input | Action |
 |---|---|
-| `1` – `5` | Switch detail view: `1` Header, `2` Segments, `3` Sections (Ehdr metadata), `4` Security/Findings, `5` Hex View |
+| `1` – `5` | Switch detail view: `1` Header, `2` Segments, `3` Sections Explorer, `4` Security/Findings, `5` Hex View |
 | `Tab` / `Shift-Tab` | Cycle focus across Left (Overview), Right (Detail), and Bottom (Findings/Help) panes |
-| `↑` / `↓`, `k` / `j`, Mouse Wheel | Scroll focused view or move segment selection |
+| `↑` / `↓`, `k` / `j`, Mouse Wheel | Scroll focused view or move segment / section selection |
 | `PgUp` / `PgDn`, `Home` / `End` | Page scroll or jump to start/end |
-| `Enter` (in Segments view) | Jump Hex View directly to the selected segment's `p_offset` |
+| `Enter` (Segments / Sections view) | Jump Hex View directly to selected segment (`p_offset`) or section (`sh_offset`) |
 | `[` / `-` and `]` / `+` | Shrink or widen the left/right pane split (`25%` – `70%`) |
 | `<` and `>` | Shrink or expand the upper/lower pane height (`40%` – `78%`) |
 | `o` | Open another ELF binary path (`Enter` to load, `Esc` to cancel) |

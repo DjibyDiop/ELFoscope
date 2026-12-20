@@ -1,27 +1,26 @@
-# ELFoscope Technical Specification (v0.1)
+# ELFoscope Technical Specification (v0.2)
 
 > **Understand every ELF binary.**  
 > A lightweight, dependency-free ELF inspection and validation toolkit written in C11.
 
-## 1. Scope of v0.1
+## 1. Scope of v0.2
 
-ELFoscope v0.1 implements strict static inspection and structural validation for:
+ELFoscope v0.2 implements strict static inspection and structural validation for:
 
 - **Target format**: ELF64 (`EI_CLASS = 2`)
 - **Endianness**: Little-endian (`EI_DATA = 1`)
 - **Architecture**: Linux x86-64 (`e_machine = 62`, `EM_X86_64`)
-- **Supported ELF header & program header tables**:
+- **Supported ELF header, program header & section header tables**:
   - `e_ident[16]` verification (`ELFMAG`, `EI_CLASS`, `EI_DATA`, `EI_VERSION`, `EI_OSABI`, `EI_ABIVERSION`)
   - Full `Elf64_Ehdr` decoding (`e_type`, `e_machine`, `e_version`, `e_entry`, `e_phoff`, `e_shoff`, `e_flags`, `e_ehsize`, `e_phentsize`, `e_phnum`, `e_shentsize`, `e_shnum`, `e_shstrndx`)
-  - Full `Elf64_Phdr` decoding (`p_type`, `p_flags`, `p_offset`, `p_vaddr`, `p_paddr`, `p_filesz`, `p_memsz`, `p_align`)
-  - Dedicated `PT_LOAD` memory/file layout & security checks
+  - Full `Elf64_Phdr` decoding (`p_type`, `p_flags`, `p_offset`, `p_vaddr`, `p_paddr`, `p_filesz`, `p_memsz`, `p_align`) and `PT_LOAD` security checks
+  - Full `Elf64_Shdr` decoding (`PROGBITS`, `NOBITS`, `SYMTAB`, `DYNSYM`, `STRTAB`, `RELA`, `REL`), `.shstrtab` string resolution, and extended section numbering (`SHN_XINDEX`)
 
-### Explicitly Unsupported in v0.1
+### Explicitly Unsupported in v0.2
 
 - **ELF32** (`EI_CLASS = 1`) and **big-endian** (`EI_DATA = 2`) binaries (rejected deterministically with explicit status codes)
 - Non-x86-64 architectures (`e_machine != 62`)
-- Extended section/program counts (`PN_XNUM` / `e_phnum == 0xFFFF`, `SHN_XINDEX`)
-- Section header parsing, symbol tables, and `x86-64` relocation decoding
+- Symbol entry & `x86-64` relocation entry decoding (Mission 003)
 
 ## 2. Safety & Parsing Guarantees
 
