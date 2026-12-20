@@ -11,7 +11,8 @@ CORE_SRCS := \
 	src/elf_program.c \
 	src/elf_section.c \
 	src/elf_symbol.c \
-	src/elf_validate.c
+	src/elf_validate.c \
+	src/elf_audit.c
 
 TUI_SRCS := \
 	src/term_posix.c \
@@ -59,7 +60,10 @@ $(BUILD_DIR)/test_symbol: $(CORE_OBJS) tests/test_symbol.c | $(BUILD_DIR)
 $(BUILD_DIR)/test_tui: $(CORE_OBJS) $(TUI_OBJS) tests/test_tui.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(CORE_OBJS) $(TUI_OBJS) tests/test_tui.c -o $@ $(LDFLAGS)
 
-test: $(BIN) example $(BUILD_DIR)/test_header $(BUILD_DIR)/test_program $(BUILD_DIR)/test_section $(BUILD_DIR)/test_symbol $(BUILD_DIR)/test_validate $(BUILD_DIR)/test_tui
+$(BUILD_DIR)/test_audit: $(CORE_OBJS) tests/test_audit.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CORE_OBJS) tests/test_audit.c -o $@ $(LDFLAGS)
+
+test: $(BIN) example $(BUILD_DIR)/test_header $(BUILD_DIR)/test_program $(BUILD_DIR)/test_section $(BUILD_DIR)/test_symbol $(BUILD_DIR)/test_validate $(BUILD_DIR)/test_audit $(BUILD_DIR)/test_tui
 	bash tests/run_tests.sh "$(CC)" "$(BUILD_DIR)"
 
 gcc:

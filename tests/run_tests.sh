@@ -9,6 +9,9 @@ echo "=== Building real ELF64 fixtures (${CC}) ==="
 "${CC}" -O2 -Wall -Wextra tests/fixtures/hello_fixture.c -o tests/fixtures/real_pie.elf
 "${CC}" -O2 -no-pie -Wall -Wextra tests/fixtures/hello_fixture.c -o tests/fixtures/real_exec.elf
 "${CC}" -O2 -c -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_rel.o"
+"${CC}" -O2 -fPIE -pie -Wl,-z,relro,-z,now -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_full_relro.elf"
+"${CC}" -O2 -no-pie -Wl,-z,norelro -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_norelro.elf"
+"${CC}" -O2 -Wl,-z,execstack -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_execstack.elf"
 
 echo "=== Running ELFoscope C unit tests (${CC}) ==="
 "${BUILD_DIR}/test_header"
@@ -16,6 +19,7 @@ echo "=== Running ELFoscope C unit tests (${CC}) ==="
 "${BUILD_DIR}/test_section"
 "${BUILD_DIR}/test_symbol"
 "${BUILD_DIR}/test_validate"
+"${BUILD_DIR}/test_audit"
 "${BUILD_DIR}/test_tui"
 
 for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf "${BUILD_DIR}/real_rel.o"; do
@@ -67,6 +71,77 @@ for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf "${BUILD_DIR}/
         echo "  [OK] Matched readelf entry=${re_entry}, phdrs=${re_phnum}, shdrs=${re_shnum}, syms=${re_syms}, relocs=${re_rels}"
     fi
 done
+
+echo "=== Testing Security Audit CLI & JSON on real hardened/insecure binaries ==="
+"${BIN}" audit --strict --json "${BUILD_DIR}/real_full_relro.elf" > "${BUILD_DIR}/audit_full_relro.json"
+python3 - "${BUILD_DIR}/audit_full_relro.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["tool"] == "ELFoscope" and d["version"] == "0.4.0"
+assert d["verdict"] == "PASS", f"expected PASS on full RELRO PIE, got {d['verdict']}: {d['findings']}"
+assert d["risk_score"] == 0
+assert d["mitigations"]["pie_or_dyn"] is True
+assert d["mitigations"]["relro"] == "full"
+assert d["mitigations"]["bind_now"] is True
+assert d["mitigations"]["gnu_stack_executable"] is False
+print("  [OK] audit --strict --json PASS on real_full_relro.elf")
+PY
+
+set +e
+"${BIN}" audit --json "${BUILD_DIR}/real_norelro.elf" > "${BUILD_DIR}/audit_norelro.json"
+rc_norelro=$?
+set -e
+if [[ ${rc_norelro} -ne 1 ]]; then
+    echo "[FAIL] Expected rc=1 on real_norelro.elf, got ${rc_norelro}"
+    exit 1
+fi
+python3 - "${BUILD_DIR}/audit_norelro.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "FAIL"
+rules = {f["rule_id"] for f in d["findings"]}
+assert "AUD-SEG-NO-RELRO" in rules, f"missing AUD-SEG-NO-RELRO in {rules}"
+assert "AUD-REL-NO-PIE" in rules, f"missing AUD-REL-NO-PIE in {rules}"
+for f in d["findings"]:
+    assert f["rule_id"] and f["severity"] and f["remediation"]
+print("  [OK] audit --json detected NO-RELRO + NO-PIE on real_norelro.elf (rc=1)")
+PY
+
+"${BIN}" audit --disable-rule AUD-SEG-NO-RELRO --disable-rule AUD-SEG-RW-SENSITIVE --min-severity high --json "${BUILD_DIR}/real_norelro.elf" > "${BUILD_DIR}/audit_filtered.json"
+python3 - "${BUILD_DIR}/audit_filtered.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "PASS" and d["summary"]["total_findings"] == 0 and d["summary"]["suppressed"] > 0
+print("  [OK] audit --disable-rule + --min-severity filtered cleanly")
+PY
+
+set +e
+"${BIN}" audit --json "${BUILD_DIR}/real_execstack.elf" > "${BUILD_DIR}/audit_execstack.json"
+rc_execstack=$?
+set -e
+if [[ ${rc_execstack} -ne 1 ]]; then
+    echo "[FAIL] Expected rc=1 on real_execstack.elf, got ${rc_execstack}"
+    exit 1
+fi
+python3 - "${BUILD_DIR}/audit_execstack.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "FAIL"
+assert d["mitigations"]["gnu_stack_executable"] is True
+rules = {f["rule_id"] for f in d["findings"]}
+assert "AUD-SEG-EXEC-STACK" in rules, f"missing AUD-SEG-EXEC-STACK in {rules}"
+print("  [OK] audit --json detected AUD-SEG-EXEC-STACK (CRITICAL) on real_execstack.elf")
+PY
+
+"${BIN}" inspect --audit --json "${BUILD_DIR}/real_full_relro.elf" > "${BUILD_DIR}/inspect_audit.json"
+python3 - "${BUILD_DIR}/inspect_audit.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["valid"] is True
+assert "symbols" in d and "relocations" in d and "audit" in d
+assert d["audit"]["verdict"] == "PASS"
+print("  [OK] inspect --audit --json preserved contract and included audit object")
+PY
 
 echo "=== Testing malformed ELF fixtures via CLI ==="
 python3 - <<'PY'
@@ -163,6 +238,10 @@ os.write(master, b"s")
 chunks.append(drain(master, 0.3))
 os.write(master, b"s")
 chunks.append(drain(master, 0.3))
+os.write(master, b"5")
+chunks.append(drain(master, 0.3))
+os.write(master, b"f")
+chunks.append(drain(master, 0.3))
 os.write(master, b"6")
 chunks.append(drain(master, 0.3))
 os.write(master, b"+")
@@ -184,9 +263,10 @@ assert "\x1b[?1049l" in raw, "missing alt-screen restore on exit"
 assert "7f 45 4c 46" in raw, "missing real ELF hex bytes in view 6"
 assert "Sections Explorer" in raw and "PROGBITS" in raw, "missing decoded sections in view 3"
 assert "Symbols & Relocations" in raw and "R_X86_64_" in raw, "missing decoded symbols/relocs in view 4"
+assert "Security Audit" in raw and "Mitigations:" in raw, "missing Security Audit view 5 output"
 with open(os.path.join(build_dir, "tui_demo_pty.raw"), "w", encoding="utf-8") as f:
     f.write(raw)
-print("  [OK] PTY navigation (views 1/2/3/4/6, resize '+', SIGWINCH 90x24, clean 'q' exit)")
+print("  [OK] PTY navigation (views 1/2/3/4/5/6, s/f filters, resize '+', SIGWINCH 90x24, clean 'q' exit)")
 
 # Scenario 2: Interrupt via SIGINT restores terminal cleanly
 master2, slave2 = pty.openpty()

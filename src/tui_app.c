@@ -78,6 +78,28 @@ static bool inspect_loaded_bytes(ElfoTuiDocument *doc,
                           (doc->hdr.ei_magic[3] == (uint8_t)'F') &&
                           (doc->hdr.ei_class == ELFO_ELFCLASS64) &&
                           (doc->hdr.ei_data == ELFO_ELFDATA2LSB);
+
+    ElfoAuditInput ain;
+    memset(&ain, 0, sizeof(ain));
+    ain.buf = &doc->buf;
+    ain.hdr = &doc->hdr;
+    ain.header_decoded = doc->header_decoded;
+    ain.phdrs = doc->phdrs;
+    ain.phdr_count = doc->phdr_count;
+    ain.prog_summary = &doc->summary;
+    ain.shdrs = doc->shdrs;
+    ain.shdr_count = doc->shdr_count;
+    ain.sec_summary = &doc->sec_summary;
+    ain.syms = doc->syms;
+    ain.sym_count = doc->sym_count;
+    ain.relocs = doc->relocs;
+    ain.reloc_count = doc->reloc_count;
+    ain.sym_summary = &doc->sym_summary;
+    ain.parse_findings = &doc->findings;
+    ain.parse_status = doc->status;
+    (void)elfo_run_security_audit(&ain, NULL, &doc->audit,
+                                  doc->audit_storage, ELFO_TUI_AUDIT_CAP);
+
     doc->loaded = true;
     return true;
 }
@@ -199,6 +221,19 @@ void elfo_tui_compute_layout(const ElfoTuiState *st, ElfoTuiLayout *out_layout) 
     out_layout->bottom_h = usable_h - top_h;
 }
 
+static size_t audit_filtered_count(const ElfoTuiDocument *doc, int min_sev) {
+    if (!doc || !doc->loaded) {
+        return 0u;
+    }
+    size_t n = 0u;
+    for (size_t i = 0u; i < doc->audit.count; i++) {
+        if ((int)doc->audit.items[i].severity >= min_sev) {
+            n++;
+        }
+    }
+    return n;
+}
+
 static size_t view_max_items(const ElfoTuiDocument *doc, ElfoTuiView view) {
     if (!doc || !doc->loaded) {
         return 0u;
@@ -208,7 +243,7 @@ static size_t view_max_items(const ElfoTuiDocument *doc, ElfoTuiView view) {
     case ELFO_VIEW_SEGMENTS: return doc->phdr_count;
     case ELFO_VIEW_SECTIONS: return doc->shdr_count;
     case ELFO_VIEW_SYMBOLS:  return doc->sym_count + doc->reloc_count + 4u;
-    case ELFO_VIEW_SECURITY: return doc->findings.count;
+    case ELFO_VIEW_SECURITY: return doc->audit.count;
     case ELFO_VIEW_HEX:      return (doc->buf.size + 15u) / 16u;
     default:                 return 0u;
     }
@@ -251,6 +286,29 @@ static void scroll_view(const ElfoTuiDocument *doc, ElfoTuiState *st, int delta)
             st->scroll_y[ELFO_VIEW_SECTIONS] = st->selected_sec;
         } else if (st->selected_sec >= st->scroll_y[ELFO_VIEW_SECTIONS] + 6u) {
             st->scroll_y[ELFO_VIEW_SECTIONS] = st->selected_sec - 5u;
+        }
+        return;
+    }
+
+    if (st->active_view == ELFO_VIEW_SECURITY) {
+        size_t acount = audit_filtered_count(doc, st->audit_min_sev);
+        if (acount == 0u) {
+            st->selected_audit = 0u;
+            st->scroll_y[ELFO_VIEW_SECURITY] = 0u;
+            return;
+        }
+        if (delta < 0) {
+            size_t d = (size_t)(-delta);
+            st->selected_audit = (st->selected_audit > d) ? (st->selected_audit - d) : 0u;
+        } else if (delta > 0) {
+            size_t d = (size_t)delta;
+            size_t n = st->selected_audit + d;
+            st->selected_audit = (n < acount) ? n : (acount - 1u);
+        }
+        if (st->selected_audit < st->scroll_y[ELFO_VIEW_SECURITY]) {
+            st->scroll_y[ELFO_VIEW_SECURITY] = st->selected_audit;
+        } else if (st->selected_audit >= st->scroll_y[ELFO_VIEW_SECURITY] + 5u) {
+            st->scroll_y[ELFO_VIEW_SECURITY] = st->selected_audit - 4u;
         }
         return;
     }
@@ -313,6 +371,7 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
                 if (open_fn(doc, st->prompt_buf, open_ctx)) {
                     st->selected_seg = 0u;
                     st->selected_sec = 0u;
+                    st->selected_audit = 0u;
                     st->hex_offset = 0ULL;
                     memset(st->scroll_y, 0, sizeof(st->scroll_y));
                     snprintf(st->status_msg, sizeof(st->status_msg), "Loaded %.145s", doc->path);
@@ -353,6 +412,7 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
         st->scroll_y[st->active_view] = 0u;
         st->selected_seg = 0u;
         st->selected_sec = 0u;
+        st->selected_audit = 0u;
         st->hex_offset = 0ULL;
         return true;
     case ELFO_KEY_END:
@@ -362,6 +422,14 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
             st->selected_sec = doc->shdr_count - 1u;
             if (st->selected_sec >= 6u) {
                 st->scroll_y[ELFO_VIEW_SECTIONS] = st->selected_sec - 5u;
+            }
+        } else if (st->active_view == ELFO_VIEW_SECURITY) {
+            size_t acount = audit_filtered_count(doc, st->audit_min_sev);
+            if (acount > 0u) {
+                st->selected_audit = acount - 1u;
+                if (st->selected_audit >= 5u) {
+                    st->scroll_y[ELFO_VIEW_SECURITY] = st->selected_audit - 4u;
+                }
             }
         } else if (st->active_view == ELFO_VIEW_HEX && doc->buf.size > 0u) {
             st->hex_offset = ((uint64_t)doc->buf.size - 1ULL) & ~15ULL;
@@ -448,6 +516,20 @@ bool elfo_tui_handle_event(ElfoTuiDocument *doc,
                 safe_copy(st->status_msg, sizeof(st->status_msg), "Symbols view: RELOCATIONS ONLY");
             }
             return true;
+        case 'f':
+        case 'F':
+            if (st->active_view != ELFO_VIEW_SECURITY) {
+                st->active_view = ELFO_VIEW_SECURITY;
+                st->focused_pane = ELFO_PANE_RIGHT;
+            } else {
+                st->audit_min_sev = (st->audit_min_sev + 1) % 5;
+                st->selected_audit = 0u;
+                st->scroll_y[ELFO_VIEW_SECURITY] = 0u;
+            }
+            snprintf(st->status_msg, sizeof(st->status_msg),
+                     "Audit filter: %s+",
+                     elfo_audit_severity_str((ElfoAuditSeverity)st->audit_min_sev));
+            return true;
         case 'j':
             scroll_view(doc, st, 1);
             return true;
@@ -527,6 +609,11 @@ static void render_plain_fallback(FILE *out, const ElfoTuiDocument *doc) {
     fprintf(out, "Findings : %zu error(s), %zu security, %zu warning(s)\n",
             doc->findings.error_count, doc->findings.security_count,
             doc->findings.warn_count);
+    fprintf(out, "Audit    : verdict=%s risk=%u/100 (CRIT=%zu HIGH=%zu MED=%zu LOW=%zu INFO=%zu)\n",
+            elfo_audit_verdict_str(doc->audit.verdict), doc->audit.risk_score,
+            doc->audit.counts[ELFO_AUDIT_SEV_CRIT], doc->audit.counts[ELFO_AUDIT_SEV_HIGH],
+            doc->audit.counts[ELFO_AUDIT_SEV_MED], doc->audit.counts[ELFO_AUDIT_SEV_LOW],
+            doc->audit.counts[ELFO_AUDIT_SEV_INFO]);
     for (size_t i = 0u; i < doc->findings.count; i++) {
         const ElfoFinding *f = &doc->findings.items[i];
         fprintf(out, "  - [%s] %s: %s\n",

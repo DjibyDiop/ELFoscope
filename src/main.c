@@ -11,11 +11,13 @@
 #define ELFO_CLI_MAX_SYMS       ELFO_MAX_SANE_SYMS
 #define ELFO_CLI_MAX_RELOCS     ELFO_MAX_SANE_RELOCS
 #define ELFO_CLI_MAX_FINDINGS   256u
+#define ELFO_CLI_MAX_AUDIT      256u
 
 typedef enum {
     CMD_INSPECT = 0,
     CMD_VALIDATE = 1,
-    CMD_TUI = 2
+    CMD_TUI = 2,
+    CMD_AUDIT = 3
 } CliCommand;
 
 static void print_usage(FILE *out) {
@@ -23,13 +25,20 @@ static void print_usage(FILE *out) {
             "ELFoscope %s — Understand every ELF binary.\n"
             "\n"
             "Usage:\n"
-            "  elfoscope inspect [--json] <file>\n"
-            "  elfoscope validate [--json] <file>\n"
+            "  elfoscope inspect [--json] [--audit] [audit-opts] <file>\n"
+            "  elfoscope validate [--json] [--audit] [audit-opts] <file>\n"
+            "  elfoscope audit [--json] [audit-opts] <file>\n"
             "  elfoscope tui [--text] [<file>]\n"
             "  elfoscope --help | --version\n"
             "\n"
-            "Scope (v0.3):\n"
-            "  ELF64 little-endian x86-64 headers, Phdrs, Shdrs, symbols, and relocations.\n"
+            "Audit options:\n"
+            "  --min-severity <info|low|med|high|crit>  Minimum finding severity\n"
+            "  --disable-rule <ID>                      Disable a specific rule ID\n"
+            "  --strict                                 Exit 1 on any LOW+ finding (or >= min-severity)\n"
+            "  --fail-on <info|low|med|high|crit>       Explicit failure threshold\n"
+            "\n"
+            "Scope (v0.4):\n"
+            "  ELF64 little-endian x86-64 headers, Phdrs, Shdrs, symbols, relocations, and security audit.\n"
             "  Never loads or executes inspected binaries.\n",
             ELFOSCOPE_VERSION_STRING);
 }
@@ -73,6 +82,101 @@ static void print_json_escaped(FILE *out, const char *s) {
     fputc('"', out);
 }
 
+static void render_audit_json_body(FILE *out,
+                                   const char *indent,
+                                   const ElfoAuditConfig *cfg,
+                                   const ElfoAuditReport *rep) {
+    const char *relro_str = !rep->has_dynamic ? "none" :
+                            (rep->has_gnu_relro && rep->has_bind_now) ? "full" :
+                            (rep->has_gnu_relro) ? "partial" : "none";
+
+    fprintf(out, "%s\"verdict\": \"%s\",\n", indent, elfo_audit_verdict_str(rep->verdict));
+    fprintf(out, "%s\"risk_score\": %u,\n", indent, rep->risk_score);
+    fprintf(out, "%s\"min_severity\": \"%s\",\n", indent, elfo_audit_severity_str(cfg->min_severity));
+    fprintf(out, "%s\"fail_threshold\": \"%s\",\n", indent, elfo_audit_severity_str(cfg->fail_threshold));
+    fprintf(out, "%s\"mitigations\": {\n", indent);
+    fprintf(out, "%s  \"pie_or_dyn\": %s,\n", indent, rep->is_pie_or_dyn ? "true" : "false");
+    fprintf(out, "%s  \"has_dynamic\": %s,\n", indent, rep->has_dynamic ? "true" : "false");
+    fprintf(out, "%s  \"gnu_stack_present\": %s,\n", indent, rep->has_gnu_stack ? "true" : "false");
+    fprintf(out, "%s  \"gnu_stack_executable\": %s,\n", indent, rep->gnu_stack_exec ? "true" : "false");
+    fprintf(out, "%s  \"relro\": \"%s\",\n", indent, relro_str);
+    fprintf(out, "%s  \"gnu_relro\": %s,\n", indent, rep->has_gnu_relro ? "true" : "false");
+    fprintf(out, "%s  \"bind_now\": %s,\n", indent, rep->has_bind_now ? "true" : "false");
+    fprintf(out, "%s  \"textrel\": %s,\n", indent, rep->has_textrel ? "true" : "false");
+    fprintf(out, "%s  \"nx_note_stack\": %s\n", indent, rep->has_nx_note_stack ? "true" : "false");
+    fprintf(out, "%s},\n", indent);
+
+    fprintf(out, "%s\"summary\": {\n", indent);
+    fprintf(out, "%s  \"total_findings\": %zu,\n", indent, rep->count);
+    fprintf(out, "%s  \"suppressed\": %zu,\n", indent, rep->suppressed_count);
+    fprintf(out, "%s  \"dropped\": %zu,\n", indent, rep->dropped);
+    fprintf(out, "%s  \"critical\": %zu,\n", indent, rep->counts[ELFO_AUDIT_SEV_CRIT]);
+    fprintf(out, "%s  \"high\": %zu,\n", indent, rep->counts[ELFO_AUDIT_SEV_HIGH]);
+    fprintf(out, "%s  \"medium\": %zu,\n", indent, rep->counts[ELFO_AUDIT_SEV_MED]);
+    fprintf(out, "%s  \"low\": %zu,\n", indent, rep->counts[ELFO_AUDIT_SEV_LOW]);
+    fprintf(out, "%s  \"info\": %zu,\n", indent, rep->counts[ELFO_AUDIT_SEV_INFO]);
+    fprintf(out, "%s  \"by_category\": {\n", indent);
+    fprintf(out, "%s    \"segment\": %zu,\n", indent, rep->cat_counts[ELFO_AUDIT_CAT_SEGMENT]);
+    fprintf(out, "%s    \"section\": %zu,\n", indent, rep->cat_counts[ELFO_AUDIT_CAT_SECTION]);
+    fprintf(out, "%s    \"symbol\": %zu,\n", indent, rep->cat_counts[ELFO_AUDIT_CAT_SYMBOL]);
+    fprintf(out, "%s    \"relocation\": %zu,\n", indent, rep->cat_counts[ELFO_AUDIT_CAT_RELOC]);
+    fprintf(out, "%s    \"header\": %zu\n", indent, rep->cat_counts[ELFO_AUDIT_CAT_HEADER]);
+    fprintf(out, "%s  }\n", indent);
+    fprintf(out, "%s},\n", indent);
+
+    fprintf(out, "%s\"findings\": [\n", indent);
+    for (size_t i = 0u; i < rep->count; i++) {
+        const ElfoAuditFinding *f = &rep->items[i];
+        fprintf(out, "%s  {\n", indent);
+        fprintf(out, "%s    \"rule_id\": ", indent);
+        print_json_escaped(out, f->rule_id);
+        fprintf(out, ",\n");
+        fprintf(out, "%s    \"category\": ", indent);
+        print_json_escaped(out, elfo_audit_category_str(f->category));
+        fprintf(out, ",\n");
+        fprintf(out, "%s    \"severity\": ", indent);
+        print_json_escaped(out, elfo_audit_severity_str(f->severity));
+        fprintf(out, ",\n");
+        fprintf(out, "%s    \"object_kind\": ", indent);
+        print_json_escaped(out, elfo_audit_object_kind_str(f->object_kind));
+        fprintf(out, ",\n");
+        fprintf(out, "%s    \"object_index\": %d,\n", indent, f->object_index);
+        fprintf(out, "%s    \"related_index\": %d,\n", indent, f->related_index);
+        fprintf(out, "%s    \"offset\": \"0x%llx\",\n", indent, (unsigned long long)f->offset);
+        fprintf(out, "%s    \"title\": ", indent);
+        print_json_escaped(out, f->title);
+        fprintf(out, ",\n");
+        fprintf(out, "%s    \"message\": ", indent);
+        print_json_escaped(out, f->message);
+        fprintf(out, ",\n");
+        fprintf(out, "%s    \"remediation\": ", indent);
+        print_json_escaped(out, f->remediation);
+        fprintf(out, "\n%s  }%s\n", indent, (i + 1u < rep->count) ? "," : "");
+    }
+    fprintf(out, "%s]\n", indent);
+}
+
+static void render_audit_standalone_json(FILE *out,
+                                         const char *path,
+                                         size_t file_size,
+                                         ElfoStatus status,
+                                         const ElfoAuditConfig *cfg,
+                                         const ElfoAuditReport *rep) {
+    fprintf(out, "{\n");
+    fprintf(out, "  \"tool\": \"ELFoscope\",\n");
+    fprintf(out, "  \"version\": \"%s\",\n", ELFOSCOPE_VERSION_STRING);
+    fprintf(out, "  \"file\": ");
+    print_json_escaped(out, path);
+    fprintf(out, ",\n");
+    fprintf(out, "  \"file_size\": %zu,\n", file_size);
+    fprintf(out, "  \"status_code\": %d,\n", (int)status);
+    fprintf(out, "  \"status\": ");
+    print_json_escaped(out, elfo_status_str(status));
+    fprintf(out, ",\n");
+    render_audit_json_body(out, "  ", cfg, rep);
+    fprintf(out, "}\n");
+}
+
 static void render_json(FILE *out,
                         const char *path,
                         size_t file_size,
@@ -90,7 +194,10 @@ static void render_json(FILE *out,
                         const ElfoReloc *relocs,
                         size_t reloc_count,
                         const ElfoSymbolSummary *sym_summary,
-                        const ElfoFindingList *findings) {
+                        const ElfoFindingList *findings,
+                        bool include_audit,
+                        const ElfoAuditConfig *audit_cfg,
+                        const ElfoAuditReport *audit_rep) {
     bool valid = (status == ELFO_OK) &&
                  (findings->error_count == 0u) &&
                  (findings->security_count == 0u);
@@ -317,8 +424,52 @@ static void render_json(FILE *out,
         print_json_escaped(out, f->message);
         fprintf(out, "\n    }%s\n", (i + 1u < findings->count) ? "," : "");
     }
-    fprintf(out, "  ]\n");
+    if (include_audit && audit_cfg && audit_rep) {
+        fprintf(out, "  ],\n");
+        fprintf(out, "  \"audit\": {\n");
+        render_audit_json_body(out, "    ", audit_cfg, audit_rep);
+        fprintf(out, "  }\n");
+    } else {
+        fprintf(out, "  ]\n");
+    }
     fprintf(out, "}\n");
+}
+
+static void render_audit_text(FILE *out,
+                              const ElfoAuditConfig *cfg,
+                              const ElfoAuditReport *rep) {
+    const char *relro_str = !rep->has_dynamic ? "N/A" :
+                            (rep->has_gnu_relro && rep->has_bind_now) ? "FULL" :
+                            (rep->has_gnu_relro) ? "PARTIAL" : "NONE";
+
+    fprintf(out, "\nSecurity Audit Summary:\n");
+    fprintf(out, "  Verdict     : %s (risk=%u/100, min-sev=%s, fail-on=%s)\n",
+            elfo_audit_verdict_str(rep->verdict), rep->risk_score,
+            elfo_audit_severity_str(cfg->min_severity),
+            elfo_audit_severity_str(cfg->fail_threshold));
+    fprintf(out, "  Mitigations : PIE=%s | NX-Stack=%s | RELRO=%s | TEXTREL=%s\n",
+            rep->is_pie_or_dyn ? "yes" : "no",
+            (rep->has_gnu_stack && !rep->gnu_stack_exec) ? "yes" : "NO",
+            relro_str,
+            rep->has_textrel ? "YES" : "no");
+    fprintf(out, "  Counts      : CRIT=%zu HIGH=%zu MED=%zu LOW=%zu INFO=%zu (suppressed=%zu)\n",
+            rep->counts[ELFO_AUDIT_SEV_CRIT], rep->counts[ELFO_AUDIT_SEV_HIGH],
+            rep->counts[ELFO_AUDIT_SEV_MED], rep->counts[ELFO_AUDIT_SEV_LOW],
+            rep->counts[ELFO_AUDIT_SEV_INFO], rep->suppressed_count);
+
+    for (size_t i = 0u; i < rep->count; i++) {
+        const ElfoAuditFinding *f = &rep->items[i];
+        fprintf(out, "  - [%s] %s (%s",
+                elfo_audit_severity_str(f->severity), f->rule_id,
+                elfo_audit_object_kind_str(f->object_kind));
+        if (f->object_index >= 0) {
+            fprintf(out, "#%d", f->object_index);
+        }
+        fprintf(out, "): %s\n", f->message);
+        if (f->remediation[0] != '\0') {
+            fprintf(out, "      Fix: %s\n", f->remediation);
+        }
+    }
 }
 
 static void render_text(FILE *out,
@@ -339,7 +490,10 @@ static void render_text(FILE *out,
                         const ElfoReloc *relocs,
                         size_t reloc_count,
                         const ElfoSymbolSummary *sym_summary,
-                        const ElfoFindingList *findings) {
+                        const ElfoFindingList *findings,
+                        bool include_audit,
+                        const ElfoAuditConfig *audit_cfg,
+                        const ElfoAuditReport *audit_rep) {
     bool valid = (status == ELFO_OK) &&
                  (findings->error_count == 0u) &&
                  (findings->security_count == 0u);
@@ -484,6 +638,10 @@ static void render_text(FILE *out,
         }
         fprintf(out, ": %s\n", f->message);
     }
+
+    if (include_audit && audit_cfg && audit_rep) {
+        render_audit_text(out, audit_cfg, audit_rep);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -506,6 +664,8 @@ int main(int argc, char **argv) {
         cmd = CMD_INSPECT;
     } else if (strcmp(argv[1], "validate") == 0) {
         cmd = CMD_VALIDATE;
+    } else if (strcmp(argv[1], "audit") == 0) {
+        cmd = CMD_AUDIT;
     } else if (strcmp(argv[1], "tui") == 0) {
         cmd = CMD_TUI;
     } else {
@@ -516,10 +676,47 @@ int main(int argc, char **argv) {
 
     bool json_mode = false;
     bool text_fallback = false;
+    bool audit_mode = (cmd == CMD_AUDIT);
+    bool strict_mode = false;
+    bool explicit_fail_on = false;
+    ElfoAuditConfig audit_cfg;
+    elfo_audit_config_init(&audit_cfg);
     const char *path = NULL;
+
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0 && cmd != CMD_TUI) {
             json_mode = true;
+        } else if (strcmp(argv[i], "--audit") == 0 && cmd != CMD_TUI) {
+            audit_mode = true;
+        } else if (strcmp(argv[i], "--strict") == 0 && cmd != CMD_TUI) {
+            strict_mode = true;
+            audit_mode = true;
+        } else if (strcmp(argv[i], "--min-severity") == 0 && cmd != CMD_TUI) {
+            if (i + 1 >= argc || !elfo_audit_parse_severity(argv[i + 1], &audit_cfg.min_severity)) {
+                fprintf(stderr, "Invalid or missing value for --min-severity (expected info|low|med|high|crit)\n");
+                return 2;
+            }
+            audit_mode = true;
+            i++;
+        } else if (strcmp(argv[i], "--fail-on") == 0 && cmd != CMD_TUI) {
+            if (i + 1 >= argc || !elfo_audit_parse_severity(argv[i + 1], &audit_cfg.fail_threshold)) {
+                fprintf(stderr, "Invalid or missing value for --fail-on (expected info|low|med|high|crit)\n");
+                return 2;
+            }
+            explicit_fail_on = true;
+            audit_mode = true;
+            i++;
+        } else if (strcmp(argv[i], "--disable-rule") == 0 && cmd != CMD_TUI) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "Missing rule ID for --disable-rule\n");
+                return 2;
+            }
+            if (!elfo_audit_config_disable_rule(&audit_cfg, argv[i + 1])) {
+                fprintf(stderr, "Too many disabled rules or invalid rule ID: %s\n", argv[i + 1]);
+                return 2;
+            }
+            audit_mode = true;
+            i++;
         } else if (strcmp(argv[i], "--text") == 0 && cmd == CMD_TUI) {
             text_fallback = true;
         } else if (argv[i][0] == '-') {
@@ -531,6 +728,12 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Unexpected extra argument: %s\n", argv[i]);
             return 2;
         }
+    }
+
+    if (strict_mode && !explicit_fail_on) {
+        audit_cfg.fail_threshold = (audit_cfg.min_severity > ELFO_AUDIT_SEV_LOW)
+                                   ? audit_cfg.min_severity
+                                   : ELFO_AUDIT_SEV_LOW;
     }
 
     if (cmd == CMD_TUI) {
@@ -606,18 +809,65 @@ int main(int argc, char **argv) {
                           (hdr.ei_class == ELFO_ELFCLASS64) &&
                           (hdr.ei_data == ELFO_ELFDATA2LSB);
 
-    if (json_mode) {
+    static ElfoAuditFinding audit_storage[ELFO_CLI_MAX_AUDIT];
+    ElfoAuditReport audit_rep;
+    memset(&audit_rep, 0, sizeof(audit_rep));
+    if (audit_mode) {
+        ElfoAuditInput ain;
+        memset(&ain, 0, sizeof(ain));
+        ain.buf = &buf;
+        ain.hdr = &hdr;
+        ain.header_decoded = header_decoded;
+        ain.phdrs = phdrs;
+        ain.phdr_count = phdr_count;
+        ain.prog_summary = &summary;
+        ain.shdrs = shdrs;
+        ain.shdr_count = shdr_count;
+        ain.sec_summary = &sec_summary;
+        ain.syms = syms;
+        ain.sym_count = sym_count;
+        ain.relocs = relocs;
+        ain.reloc_count = reloc_count;
+        ain.sym_summary = &sym_summary;
+        ain.parse_findings = &findings;
+        ain.parse_status = st;
+        (void)elfo_run_security_audit(&ain, &audit_cfg, &audit_rep,
+                                      audit_storage, ELFO_CLI_MAX_AUDIT);
+    }
+
+    if (cmd == CMD_AUDIT) {
+        if (json_mode) {
+            render_audit_standalone_json(stdout, path, bytes_read, st, &audit_cfg, &audit_rep);
+        } else {
+            fprintf(stdout, "ELFoscope v%s — %s (%zu bytes)\n",
+                    ELFOSCOPE_VERSION_STRING, path, bytes_read);
+            fprintf(stdout, "Status : %s\n", elfo_status_str(st));
+            render_audit_text(stdout, &audit_cfg, &audit_rep);
+        }
+    } else if (json_mode) {
         render_json(stdout, path, bytes_read, st, header_decoded, &hdr,
                     phdrs, phdr_count, &summary, shdrs, shdr_count, &sec_summary,
-                    syms, sym_count, relocs, reloc_count, &sym_summary, &findings);
+                    syms, sym_count, relocs, reloc_count, &sym_summary, &findings,
+                    audit_mode, &audit_cfg, &audit_rep);
     } else {
         render_text(stdout, cmd, path, bytes_read, st, header_decoded, &hdr,
                     phdrs, phdr_count, &summary, shdrs, shdr_count, &sec_summary,
-                    syms, sym_count, relocs, reloc_count, &sym_summary, &findings);
+                    syms, sym_count, relocs, reloc_count, &sym_summary, &findings,
+                    audit_mode, &audit_cfg, &audit_rep);
     }
 
     free(file_buf);
 
+    if (cmd == CMD_AUDIT) {
+        return (st != ELFO_OK || audit_rep.verdict == ELFO_AUDIT_VERDICT_FAIL) ? 1 : 0;
+    }
+    if (audit_mode) {
+        if (st != ELFO_OK || audit_rep.verdict == ELFO_AUDIT_VERDICT_FAIL ||
+            findings.error_count > 0u || findings.security_count > 0u) {
+            return 1;
+        }
+        return 0;
+    }
     if (st != ELFO_OK || findings.error_count > 0u || findings.security_count > 0u) {
         return 1;
     }

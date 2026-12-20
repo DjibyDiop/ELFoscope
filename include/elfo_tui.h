@@ -8,6 +8,7 @@
 #define ELFO_TUI_MIN_ROWS         18
 #define ELFO_TUI_MAX_PATH_LEN     260u
 #define ELFO_TUI_FINDINGS_CAP     256u
+#define ELFO_TUI_AUDIT_CAP        256u
 #define ELFO_TUI_MAX_SHDRS        512u
 #define ELFO_TUI_MAX_SYMS         1024u
 #define ELFO_TUI_MAX_RELOCS       1024u
@@ -49,6 +50,8 @@ typedef struct {
     ElfoSymbolSummary  sym_summary;
     ElfoFinding        findings_storage[ELFO_TUI_FINDINGS_CAP];
     ElfoFindingList    findings;
+    ElfoAuditFinding   audit_storage[ELFO_TUI_AUDIT_CAP];
+    ElfoAuditReport    audit;
     ElfoStatus         status;
     bool               loaded;
     bool               header_decoded;
@@ -64,7 +67,9 @@ typedef struct {
     ElfoTuiPane focused_pane;
     size_t      selected_seg;
     size_t      selected_sec;
+    size_t      selected_audit;
     int         sym_filter; /* 0 = all (syms+relocs), 1 = symbols, 2 = relocs */
+    int         audit_min_sev; /* 0=INFO+, 1=LOW+, 2=MED+, 3=HIGH+, 4=CRIT */
     size_t      scroll_y[ELFO_VIEW_COUNT];
     uint64_t    hex_offset;
     bool        prompt_open;

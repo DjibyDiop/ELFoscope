@@ -15,8 +15,9 @@ When `stdin`/`stdout` is not a TTY or `TERM=dumb`, `elfoscope tui` automatically
 
 | Input | Action |
 |---|---|
-| `1` – `6` | Switch detail view: `1` Header, `2` Segments, `3` Sections Explorer, `4` Symbols & Relocations, `5` Security/Findings, `6` Hex View |
+| `1` – `6` | Switch detail view: `1` Header, `2` Segments, `3` Sections Explorer, `4` Symbols & Relocations, `5` Security Audit, `6` Hex View |
 | `s` | Jump to Symbols & Relocations view or cycle filter (`ALL` → `SYMS` → `RELOCS`) |
+| `f` | Jump to Security Audit view or cycle minimum severity filter (`INFO+` → `LOW+` → `MEDIUM+` → `HIGH+` → `CRITICAL+`) |
 | `Tab` / `Shift-Tab` | Cycle focus across Left (Overview), Right (Detail), and Bottom (Findings/Help) panes |
 | `↑` / `↓`, `k` / `j`, Mouse Wheel | Scroll focused view or move segment / section selection |
 | `PgUp` / `PgDn`, `Home` / `End` | Page scroll or jump to start/end |

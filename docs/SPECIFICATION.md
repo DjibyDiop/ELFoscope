@@ -1,11 +1,11 @@
-# ELFoscope Technical Specification (v0.3)
+# ELFoscope Technical Specification (v0.4)
 
 > **Understand every ELF binary.**  
 > A lightweight, dependency-free ELF inspection and validation toolkit written in C11.
 
-## 1. Scope of v0.3
+## 1. Scope of v0.4
 
-ELFoscope v0.3 implements strict static inspection and structural validation for:
+ELFoscope v0.4 implements strict static inspection, structural validation, and rule-based security auditing for:
 
 - **Target format**: ELF64 (`EI_CLASS = 2`)
 - **Endianness**: Little-endian (`EI_DATA = 1`)
@@ -17,12 +17,13 @@ ELFoscope v0.3 implements strict static inspection and structural validation for
   - Full `Elf64_Shdr` decoding (`PROGBITS`, `NOBITS`, `SYMTAB`, `DYNSYM`, `STRTAB`, `RELA`, `REL`, `SYMTAB_SHNDX`), `.shstrtab` string resolution, and extended section numbering (`SHN_XINDEX`)
   - Full `Elf64_Sym` (`24` bytes) decoding for `SHT_SYMTAB` and `SHT_DYNSYM`, linked `STRTAB` resolution, `SHT_SYMTAB_SHNDX` lookup, binding/type/visibility classification, and `STN_UNDEF` / `sh_info` ordering / `st_shndx` checks
   - Full `Elf64_Rela` (`24` bytes) and `Elf64_Rel` (`16` bytes) decoding with `r_info` unpacking (`sym_idx`, `r_type`), signed `r_addend`, `x86-64` relocation names, symbol resolution, `sh_info` bounds, and `ET_REL` `r_offset` bounds checks
+  - Rule-based Security Audit Engine (`elfo_run_security_audit()`) evaluating segments, sections, symbols, relocations, `.dynamic` mitigation tags (`DT_BIND_NOW`/`DF_BIND_NOW`/`DF_1_NOW`, `DT_TEXTREL`/`DF_TEXTREL`, `DF_1_PIE`), header cross-consistency, configurable `min_severity`, `fail_threshold`, rule disabling, risk scoring (`0..100`), and `PASS`/`WARN`/`FAIL` verdicts
 
-### Explicitly Unsupported in v0.3
+### Explicitly Unsupported in v0.4
 
 - **ELF32** (`EI_CLASS = 1`) and **big-endian** (`EI_DATA = 2`) binaries (rejected deterministically with explicit status codes)
 - Non-x86-64 architectures (`e_machine != 62`)
-- Dynamic tag (`PT_DYNAMIC` / `DT_*`) and DWARF debug section decoding
+- Full DWARF debug section decoding
 
 ## 2. Safety & Parsing Guarantees
 
@@ -70,8 +71,44 @@ ELFoscope v0.3 implements strict static inspection and structural validation for
 | `ELFO-RELA-SYM-OOB` | Relocation `sym_idx >= linked_sym_count` | Error |
 | `ELFO-RELA-OFFSET-OOB` | `ET_REL` relocation `r_offset >= target_section.sh_size` | Error |
 
-## 4. CLI Exit Codes
+## 4. Security Audit Rules (`elf_audit.c`)
 
-- `0`: Command succeeded; for `validate`, zero `ERROR` or `SECURITY` findings (warnings alone may still be printed).
-- `1`: Parse failure or validation detected at least one `ERROR` or `SECURITY` finding.
+| Rule ID | Category | Severity | Condition Checked |
+| :--- | :--- | :--- | :--- |
+| `AUD-HDR-OVERFLOW` | `header` | `CRITICAL` | 64-bit arithmetic overflow in header/table bounds |
+| `AUD-HDR-TRUNCATED` | `header` | `HIGH` | Truncated ELF header or out-of-bounds metadata table |
+| `AUD-HDR-TABLE-OVERLAP` | `header` | `HIGH` | `e_phoff`/`e_shoff` overlaps ELF header or Phdr/Shdr tables overlap |
+| `AUD-HDR-ENTRY-INVALID` | `header` | `HIGH` | `e_entry` outside executable `PT_LOAD`, zero `e_entry` on `ET_EXEC`, or zero `PT_LOAD` |
+| `AUD-SEG-WX` | `segment` | `CRITICAL` | `PT_LOAD` maps both `PF_W` and `PF_X` |
+| `AUD-SEG-EXEC-STACK` | `segment` | `CRITICAL` | `PT_GNU_STACK` has `PF_X` |
+| `AUD-SEG-NO-STACK` | `segment` | `MEDIUM` | Missing `PT_GNU_STACK` on `ET_EXEC`/`ET_DYN` |
+| `AUD-SEG-NO-RELRO` | `segment` | `HIGH` | Missing `PT_GNU_RELRO` on dynamic binary |
+| `AUD-SEG-VA-OVERLAP` | `segment` | `HIGH` | Overlapping `PT_LOAD` virtual ranges |
+| `AUD-SEG-RW-SENSITIVE` | `segment` | `HIGH` | Writable `PT_LOAD` covers `.text`, or `.init_array`/`.fini_array`/`.got` without `PT_GNU_RELRO` |
+| `AUD-SEG-FLAG-MISMATCH` | `segment` | `HIGH` | Contradictory `p_flags` vs `sh_flags` (`SHF_EXECINSTR` in non-`PF_X` or `SHF_WRITE` in non-`PF_W`) |
+| `AUD-SEG-ALIGN` | `segment` | `MEDIUM` | Zero/non-pow2 `p_align` or `p_vaddr % p_align != p_offset % p_align` |
+| `AUD-SEC-WX` | `section` | `CRITICAL` | Section has `SHF_WRITE \| SHF_EXECINSTR` |
+| `AUD-SEC-FILE-OVERLAP` | `section` | `HIGH` | Overlapping non-`NOBITS` section file ranges |
+| `AUD-SEC-OOB` | `section` | `HIGH` | Section file range exceeds file bounds or overflows `uint64_t` |
+| `AUD-SEC-NOBITS-ANOMALY` | `section` | `MEDIUM` | `SHT_NOBITS` with `SHF_EXECINSTR`, out-of-bounds `sh_offset`, or code/GOT section name |
+| `AUD-SEC-SHLIB-ENTSIZE` | `section` | `MEDIUM` | Reserved `SHT_SHLIB` type or invalid `sh_entsize` / unaligned `sh_size` |
+| `AUD-SEC-EXEC-NOTE-STACK` | `section` | `MEDIUM` | `ET_REL` missing `.note.GNU-stack` or marked `SHF_EXECINSTR` |
+| `AUD-SEC-WRITABLE-EH-FINI` | `section` | `MEDIUM` | Writable `.eh_frame` or writable init/fini array outside `PT_GNU_RELRO` |
+| `AUD-SYM-XINDEX-MISSING` | `symbol` | `HIGH` | `SHN_XINDEX` without valid `SHT_SYMTAB_SHNDX` |
+| `AUD-SYM-SHNDX-OOB` | `symbol` | `HIGH` | `st_shndx` or resolved `SHN_XINDEX` out of range |
+| `AUD-SYM-VAL-OOB` | `symbol` | `MEDIUM` | Defined symbol value/size outside matching section bounds |
+| `AUD-SYM-TYPE-MISMATCH` | `symbol` | `LOW` | Undefined/local/hidden mismatch, `STT_FILE` attribute mismatch, or `STT_FUNC` in non-exec section |
+| `AUD-SYM-IFUNC-UNIQUE` | `symbol` | `INFO` | `STT_GNU_IFUNC` resolver or `STB_GNU_UNIQUE` binding note |
+| `AUD-SYM-STRIPPED` | `symbol` | `INFO` | Stripped `.symtab` with retained `.dynsym` (or fully stripped) |
+| `AUD-REL-TEXTREL` | `relocation` | `HIGH` | `DT_TEXTREL`/`DF_TEXTREL` or relocation targeting read-only/executable section/segment |
+| `AUD-REL-OFFSET-OOB` | `relocation` | `HIGH` | Relocation `r_offset` outside target `sh_info` section or `PT_LOAD` |
+| `AUD-REL-BAD-SYM` | `relocation` | `HIGH` | Invalid `r_sym >= symtab_count` or invalid `sh_link`/`sh_info` |
+| `AUD-REL-NO-PIE` | `relocation` | `MEDIUM` | Non-PIE `ET_EXEC` binary (no ASLR) |
+| `AUD-REL-NO-BIND-NOW` | `relocation` | `LOW`/`MED` | `GLOB_DAT`/`JUMP_SLOT` without `BIND_NOW` (Partial RELRO) |
+| `AUD-REL-SUSPICIOUS` | `relocation` | `LOW`/`MED` | `R_X86_64_COPY`, `R_X86_64_IRELATIVE`, or out-of-range `R_X86_64_RELATIVE` addend |
+
+## 5. CLI Exit Codes
+
+- `0`: Command succeeded; for `validate`, zero `ERROR` or `SECURITY` findings; for `audit`, verdict is `PASS` or `WARN` (`--strict` fails on `LOW`+ or `>= --min-severity`).
+- `1`: Parse failure, validation `ERROR`/`SECURITY` finding, or `audit` verdict `FAIL`.
 - `2`: Invalid CLI arguments or file I/O failure.

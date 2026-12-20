@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define ELFOSCOPE_VERSION_STRING "0.3.0"
+#define ELFOSCOPE_VERSION_STRING "0.4.0"
 
 /* ELF64 layout constants (System V ABI / Linux x86-64) */
 #define ELFO_EHDR64_SIZE         64u
@@ -111,6 +111,7 @@ extern "C" {
 #define ELFO_STB_GLOBAL          1u
 #define ELFO_STB_WEAK            2u
 #define ELFO_STB_LOOS            10u
+#define ELFO_STB_GNU_UNIQUE      10u
 #define ELFO_STB_HIOS            12u
 #define ELFO_STB_LOPROC          13u
 #define ELFO_STB_HIPROC          15u
@@ -168,6 +169,18 @@ extern "C" {
 #define ELFO_R_X86_64_IRELATIVE      37u
 #define ELFO_R_X86_64_GOTPCRELX      41u
 #define ELFO_R_X86_64_REX_GOTPCRELX  42u
+
+/* Dynamic section tags & flags (Elf64_Dyn) */
+#define ELFO_DT_NULL                 0LL
+#define ELFO_DT_TEXTREL              22LL
+#define ELFO_DT_BIND_NOW             24LL
+#define ELFO_DT_FLAGS                30LL
+#define ELFO_DT_FLAGS_1              0x6ffffffbLL
+
+#define ELFO_DF_TEXTREL              0x00000004ULL
+#define ELFO_DF_BIND_NOW             0x00000008ULL
+#define ELFO_DF_1_NOW                0x00000001ULL
+#define ELFO_DF_1_PIE                0x08000000ULL
 
 typedef enum {
     ELFO_OK = 0,
@@ -521,6 +534,115 @@ ElfoStatus elfo_inspect_complete(const ElfoBuffer *buf,
                                  size_t *out_reloc_count,
                                  ElfoSymbolSummary *out_sym_summary,
                                  ElfoFindingList *findings);
+
+/* Security Audit Engine (elf_audit.c) */
+#define ELFO_AUDIT_MAX_DISABLED_RULES 32u
+#define ELFO_AUDIT_CAT_MASK_ALL       0x1Fu
+
+typedef enum {
+    ELFO_AUDIT_SEV_INFO = 0,
+    ELFO_AUDIT_SEV_LOW = 1,
+    ELFO_AUDIT_SEV_MED = 2,
+    ELFO_AUDIT_SEV_HIGH = 3,
+    ELFO_AUDIT_SEV_CRIT = 4
+} ElfoAuditSeverity;
+
+typedef enum {
+    ELFO_AUDIT_CAT_SEGMENT = 0,
+    ELFO_AUDIT_CAT_SECTION = 1,
+    ELFO_AUDIT_CAT_SYMBOL = 2,
+    ELFO_AUDIT_CAT_RELOC = 3,
+    ELFO_AUDIT_CAT_HEADER = 4
+} ElfoAuditCategory;
+
+typedef enum {
+    ELFO_AUDIT_VERDICT_PASS = 0,
+    ELFO_AUDIT_VERDICT_WARN = 1,
+    ELFO_AUDIT_VERDICT_FAIL = 2
+} ElfoAuditVerdict;
+
+typedef enum {
+    ELFO_AUDIT_OBJ_NONE = 0,
+    ELFO_AUDIT_OBJ_HEADER = 1,
+    ELFO_AUDIT_OBJ_SEGMENT = 2,
+    ELFO_AUDIT_OBJ_SECTION = 3,
+    ELFO_AUDIT_OBJ_SYMBOL = 4,
+    ELFO_AUDIT_OBJ_RELOC = 5
+} ElfoAuditObjectKind;
+
+typedef struct {
+    ElfoAuditSeverity min_severity;
+    ElfoAuditSeverity fail_threshold;
+    uint32_t          category_mask;
+    char              disabled_rules[ELFO_AUDIT_MAX_DISABLED_RULES][32];
+    size_t            disabled_count;
+} ElfoAuditConfig;
+
+typedef struct {
+    char                rule_id[32];
+    ElfoAuditCategory   category;
+    ElfoAuditSeverity   severity;
+    ElfoAuditObjectKind object_kind;
+    int32_t             object_index;
+    int32_t             related_index;
+    uint64_t            offset;
+    char                title[64];
+    char                message[160];
+    char                remediation[160];
+} ElfoAuditFinding;
+
+typedef struct {
+    ElfoAuditFinding *items;
+    size_t            capacity;
+    size_t            count;
+    size_t            dropped;
+    size_t            suppressed_count;
+    size_t            counts[5];
+    size_t            cat_counts[5];
+    uint32_t          risk_score;
+    ElfoAuditVerdict  verdict;
+    bool              has_dynamic;
+    bool              is_pie_or_dyn;
+    bool              has_gnu_stack;
+    bool              gnu_stack_exec;
+    bool              has_gnu_relro;
+    bool              has_bind_now;
+    bool              has_textrel;
+    bool              has_nx_note_stack;
+} ElfoAuditReport;
+
+typedef struct {
+    const ElfoBuffer         *buf;
+    const ElfoHeader         *hdr;
+    bool                      header_decoded;
+    const ElfoPhdr           *phdrs;
+    size_t                    phdr_count;
+    const ElfoProgramSummary *prog_summary;
+    const ElfoShdr           *shdrs;
+    size_t                    shdr_count;
+    const ElfoSectionSummary *sec_summary;
+    const ElfoSym            *syms;
+    size_t                    sym_count;
+    const ElfoReloc          *relocs;
+    size_t                    reloc_count;
+    const ElfoSymbolSummary  *sym_summary;
+    const ElfoFindingList    *parse_findings;
+    ElfoStatus                parse_status;
+} ElfoAuditInput;
+
+void        elfo_audit_config_init(ElfoAuditConfig *cfg);
+bool        elfo_audit_config_disable_rule(ElfoAuditConfig *cfg, const char *rule_id);
+bool        elfo_audit_parse_severity(const char *str, ElfoAuditSeverity *out_sev);
+const char *elfo_audit_severity_str(ElfoAuditSeverity sev);
+const char *elfo_audit_category_str(ElfoAuditCategory cat);
+const char *elfo_audit_verdict_str(ElfoAuditVerdict verdict);
+const char *elfo_audit_object_kind_str(ElfoAuditObjectKind kind);
+
+ElfoStatus  elfo_run_security_audit(const ElfoAuditInput *input,
+                                    const ElfoAuditConfig *cfg,
+                                    ElfoAuditReport *out_report,
+                                    ElfoAuditFinding *storage,
+                                    size_t storage_capacity);
 
 #ifdef __cplusplus
 }

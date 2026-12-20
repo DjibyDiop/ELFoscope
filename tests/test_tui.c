@@ -206,6 +206,19 @@ int main(void) {
                   rst.active_view == ELFO_VIEW_HEX &&
                   rst.hex_offset == (real_doc.shdrs[text_idx].sh_offset & ~15ULL),
                   "Enter on .text section jumps Hex view to .text offset");
+
+            /* Security Audit View 5 + 'f' severity filter */
+            rst.active_view = ELFO_VIEW_SECURITY;
+            CHECK(elfo_tui_render_frame(&real_doc, &rst, frame, sizeof(frame), &flen) == 0 &&
+                  strstr(frame, "Security Audit") != NULL &&
+                  strstr(frame, "Verdict:") != NULL &&
+                  strstr(frame, "Mitigations:") != NULL,
+                  "Security Audit view renders verdict and mitigations");
+            ElfoInputEvent fev = { ELFO_KEY_CHAR, 'f', 0, 0 };
+            CHECK(elfo_tui_handle_event(&real_doc, &rst, &fev, NULL, NULL) && rst.audit_min_sev == 1,
+                  "f key cycles audit severity filter to LOW+");
+            CHECK(elfo_tui_handle_event(&real_doc, &rst, &fev, NULL, NULL) && rst.audit_min_sev == 2,
+                  "f key cycles audit severity filter to MEDIUM+");
         }
         elfo_tui_doc_free(&real_doc);
 

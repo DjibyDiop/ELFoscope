@@ -204,7 +204,7 @@ static void render_right_detail(FbWriter *w,
         "[ 2:Segments (PT_LOAD/Phdr) ]",
         "[ 3:Sections Explorer (Shdr) ]",
         "[ 4:Symbols & Relocations ]",
-        "[ 5:Security & Findings ]",
+        "[ 5:Security Audit ]",
         "[ 6:Hex View ]"
     };
     draw_box(w, r, c, h, width, view_titles[st->active_view],
@@ -414,27 +414,139 @@ static void render_right_detail(FbWriter *w,
             }
         }
     } else if (st->active_view == ELFO_VIEW_SECURITY) {
-        snprintf(line, sizeof(line),
-                 "Security Summary: W^X=%u | ExecStack=%s | VA-Overlap=%u | Err=%zu | Sec=%zu",
-                 doc->summary.wx_count,
-                 doc->summary.gnu_stack_exec ? "YES" : "NO",
-                 doc->summary.overlap_va_count,
-                 doc->findings.error_count,
-                 doc->findings.security_count);
-        fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
-        if (doc->findings.count == 0u && row < inner_h) {
-            fb_append(w, "\x1b[32m");
-            fb_write_padded(w, r + 1 + row++, c + 1, inner_w,
-                            "No structural or security findings detected.");
-            fb_append(w, "\x1b[0m");
+        const char *verdict_col = (doc->audit.verdict == ELFO_AUDIT_VERDICT_PASS) ? "\x1b[32m" :
+                                  (doc->audit.verdict == ELFO_AUDIT_VERDICT_WARN) ? "\x1b[33m" :
+                                                                                    "\x1b[1;31m";
+        const char *relro_str = !doc->audit.has_dynamic ? "N/A" :
+                                (doc->audit.has_gnu_relro && doc->audit.has_bind_now) ? "FULL" :
+                                (doc->audit.has_gnu_relro) ? "PARTIAL" : "NONE";
+        const char *flt_sev = elfo_audit_severity_str((ElfoAuditSeverity)st->audit_min_sev);
+
+        if (row < inner_h) {
+            fb_move(w, r + 1 + row, c + 1);
+            char vbuf[256];
+            snprintf(vbuf, sizeof(vbuf),
+                     "Verdict: %s%-4s\x1b[0m | Risk:%3u/100 | C:%zu H:%zu M:%zu L:%zu I:%zu | [f:%s+]",
+                     verdict_col, elfo_audit_verdict_str(doc->audit.verdict),
+                     doc->audit.risk_score,
+                     doc->audit.counts[ELFO_AUDIT_SEV_CRIT],
+                     doc->audit.counts[ELFO_AUDIT_SEV_HIGH],
+                     doc->audit.counts[ELFO_AUDIT_SEV_MED],
+                     doc->audit.counts[ELFO_AUDIT_SEV_LOW],
+                     doc->audit.counts[ELFO_AUDIT_SEV_INFO],
+                     flt_sev);
+            /* Write plain-width header and overlay colored verdict cleanly */
+            char plain_hdr[256];
+            snprintf(plain_hdr, sizeof(plain_hdr),
+                     "Verdict: %-4s | Risk:%3u/100 | C:%zu H:%zu M:%zu L:%zu I:%zu | [f:%s+]",
+                     elfo_audit_verdict_str(doc->audit.verdict),
+                     doc->audit.risk_score,
+                     doc->audit.counts[ELFO_AUDIT_SEV_CRIT],
+                     doc->audit.counts[ELFO_AUDIT_SEV_HIGH],
+                     doc->audit.counts[ELFO_AUDIT_SEV_MED],
+                     doc->audit.counts[ELFO_AUDIT_SEV_LOW],
+                     doc->audit.counts[ELFO_AUDIT_SEV_INFO],
+                     flt_sev);
+            fb_write_padded(w, r + 1 + row, c + 1, inner_w, plain_hdr);
+            (void)vbuf;
+            if (inner_w >= 14) {
+                fb_move(w, r + 1 + row, c + 1 + 9);
+                fb_printf(w, "%s%-4s\x1b[0m", verdict_col,
+                          elfo_audit_verdict_str(doc->audit.verdict));
+            }
+            row++;
+        }
+        if (row < inner_h) {
+            snprintf(line, sizeof(line),
+                     "Mitigations: PIE=%s NX-Stack=%s RELRO=%s TEXTREL=%s",
+                     doc->audit.is_pie_or_dyn ? "yes" : "no",
+                     (doc->audit.has_gnu_stack && !doc->audit.gnu_stack_exec) ? "yes" : "NO",
+                     relro_str,
+                     doc->audit.has_textrel ? "YES" : "no");
+            fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+        }
+
+        size_t matching = 0u;
+        const ElfoAuditFinding *selected_item = NULL;
+        for (size_t i = 0u; i < doc->audit.count; i++) {
+            if ((int)doc->audit.items[i].severity >= st->audit_min_sev) {
+                if (matching == st->selected_audit) {
+                    selected_item = &doc->audit.items[i];
+                }
+                matching++;
+            }
+        }
+        if (matching > 0u && !selected_item) {
+            /* Clamp display selection if filter reduced count */
+            size_t m = 0u;
+            for (size_t i = 0u; i < doc->audit.count; i++) {
+                if ((int)doc->audit.items[i].severity >= st->audit_min_sev) {
+                    if (m + 1u == matching) {
+                        selected_item = &doc->audit.items[i];
+                        break;
+                    }
+                    m++;
+                }
+            }
+        }
+
+        if (matching == 0u) {
+            if (row < inner_h) {
+                fb_append(w, "\x1b[32m");
+                fb_write_padded(w, r + 1 + row++, c + 1, inner_w,
+                                "No security audit findings at current severity filter.");
+                fb_append(w, "\x1b[0m");
+            }
         } else {
-            size_t start = st->scroll_y[ELFO_VIEW_SECURITY];
-            for (size_t i = start; i < doc->findings.count && row < inner_h; i++) {
-                const ElfoFinding *f = &doc->findings.items[i];
-                snprintf(line, sizeof(line), "[%s] %s (seg=%d off=0x%llx): %s",
-                         elfo_severity_str(f->severity), f->code, f->segment_index,
-                         (unsigned long long)f->offset, f->message);
-                fb_write_padded(w, r + 1 + row++, c + 1, inner_w, line);
+            if (row < inner_h) {
+                fb_write_padded(w, r + 1 + row++, c + 1, inner_w,
+                                "SEV   RULE_ID               OBJECT   SUMMARY");
+            }
+            int reserve_footer = (selected_item != NULL && inner_h - row >= 4) ? 2 : 0;
+            int list_limit = inner_h - reserve_footer;
+            size_t skip = st->scroll_y[ELFO_VIEW_SECURITY];
+            size_t match_idx = 0u;
+            for (size_t i = 0u; i < doc->audit.count && row < list_limit; i++) {
+                const ElfoAuditFinding *f = &doc->audit.items[i];
+                if ((int)f->severity < st->audit_min_sev) {
+                    continue;
+                }
+                if (match_idx >= skip) {
+                    char obj_s[20];
+                    if (f->object_index >= 0) {
+                        snprintf(obj_s, sizeof(obj_s), "%.3s#%d",
+                                 elfo_audit_object_kind_str(f->object_kind), f->object_index);
+                    } else {
+                        snprintf(obj_s, sizeof(obj_s), "%.8s",
+                                 elfo_audit_object_kind_str(f->object_kind));
+                    }
+                    const char *sev_tag = (f->severity == ELFO_AUDIT_SEV_CRIT) ? "CRIT" :
+                                          (f->severity == ELFO_AUDIT_SEV_HIGH) ? "HIGH" :
+                                          (f->severity == ELFO_AUDIT_SEV_MED)  ? "MED " :
+                                          (f->severity == ELFO_AUDIT_SEV_LOW)  ? "LOW " : "INFO";
+                    char row_txt[256];
+                    snprintf(row_txt, sizeof(row_txt), "%-4s  %-20.20s  %-8.8s %.120s",
+                             sev_tag, f->rule_id, obj_s,
+                             f->title[0] ? f->title : f->message);
+                    if (match_idx == st->selected_audit) {
+                        fb_append(w, "\x1b[7m");
+                        fb_write_padded(w, r + 1 + row++, c + 1, inner_w, row_txt);
+                        fb_append(w, "\x1b[0m");
+                    } else {
+                        fb_write_padded(w, r + 1 + row++, c + 1, inner_w, row_txt);
+                    }
+                }
+                match_idx++;
+            }
+            if (reserve_footer > 0 && selected_item != NULL) {
+                while (row < inner_h - 2) {
+                    fb_write_padded(w, r + 1 + row++, c + 1, inner_w, "");
+                }
+                char dline[256];
+                snprintf(dline, sizeof(dline), "Detail: %.158s", selected_item->message);
+                fb_write_padded(w, r + 1 + row++, c + 1, inner_w, dline);
+                snprintf(dline, sizeof(dline), "Fix   : %.158s", selected_item->remediation);
+                fb_write_padded(w, r + 1 + row++, c + 1, inner_w, dline);
             }
         }
     } else {
@@ -491,7 +603,7 @@ static void render_bottom_findings(FbWriter *w,
 
     if (st->show_help) {
         static const char *const help_lines[4] = {
-            "Keys: 1=Hdr 2=Seg 3=Sec 4=Sym/Rel 5=Audit 6=Hex | s=Sym/Rel filter | Tab=Pane | j/k/Arrows=Scroll",
+            "Keys: 1=Hdr 2=Seg 3=Sec 4=Sym/Rel 5=Audit 6=Hex | s=SymFilter f=AuditSev | Tab=Pane | j/k=Scroll",
             "Resize panes: [/] or -/+ (left/right), </> (top/bottom) | Enter(Seg/Sec)->Hex @ offset",
             "Actions: o=Open ELF path | ?=Toggle Help | q/Ctrl-C=Quit (restores terminal cleanly)",
             "Notice: ELFoscope never executes binaries; all views reflect core elfo_inspect_complete()."
@@ -579,7 +691,7 @@ int elfo_tui_render_frame(const ElfoTuiDocument *doc,
         fb_append(&w, "\x1b[1;43;30m");
     } else {
         snprintf(botbar, sizeof(botbar),
-                 " 1:Hdr 2:Seg 3:Sec 4:Sym 5:Audit 6:Hex | s:Filter | Tab:Pane | -/+:Width | o:Open | q:Quit | %.140s",
+                 " 1:Hdr 2:Seg 3:Sec 4:Sym 5:Audit 6:Hex | s/f:Filter | Tab:Pane | -/+:Width | o:Open | q:Quit | %.130s",
                  st->status_msg);
         fb_append(&w, "\x1b[40;37m");
     }
