@@ -11,7 +11,15 @@ CORE_SRCS := \
 	src/elf_program.c \
 	src/elf_validate.c
 
+TUI_SRCS := \
+	src/term_posix.c \
+	src/term_win32.c \
+	src/tui_input.c \
+	src/tui_render.c \
+	src/tui_app.c
+
 CORE_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(CORE_SRCS))
+TUI_OBJS  := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(TUI_SRCS))
 CLI_OBJ   := $(BUILD_DIR)/main.o
 BIN       := $(BUILD_DIR)/elfoscope
 
@@ -22,11 +30,11 @@ all: $(BIN)
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
-$(BUILD_DIR)/%.o: src/%.c include/elfoscope.h | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: src/%.c include/elfoscope.h include/elfo_term.h include/elfo_tui.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BIN): $(CORE_OBJS) $(CLI_OBJ)
-	$(CC) $(CFLAGS) $(CORE_OBJS) $(CLI_OBJ) -o $@ $(LDFLAGS)
+$(BIN): $(CORE_OBJS) $(TUI_OBJS) $(CLI_OBJ)
+	$(CC) $(CFLAGS) $(CORE_OBJS) $(TUI_OBJS) $(CLI_OBJ) -o $@ $(LDFLAGS)
 
 example: $(CORE_OBJS) examples/sample_inspect.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(CORE_OBJS) examples/sample_inspect.c -o $(BUILD_DIR)/example_inspect $(LDFLAGS)
@@ -40,7 +48,10 @@ $(BUILD_DIR)/test_program: $(CORE_OBJS) tests/test_program.c | $(BUILD_DIR)
 $(BUILD_DIR)/test_validate: $(CORE_OBJS) tests/test_validate.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(CORE_OBJS) tests/test_validate.c -o $@ $(LDFLAGS)
 
-test: $(BIN) example $(BUILD_DIR)/test_header $(BUILD_DIR)/test_program $(BUILD_DIR)/test_validate
+$(BUILD_DIR)/test_tui: $(CORE_OBJS) $(TUI_OBJS) tests/test_tui.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(CORE_OBJS) $(TUI_OBJS) tests/test_tui.c -o $@ $(LDFLAGS)
+
+test: $(BIN) example $(BUILD_DIR)/test_header $(BUILD_DIR)/test_program $(BUILD_DIR)/test_validate $(BUILD_DIR)/test_tui
 	bash tests/run_tests.sh "$(CC)" "$(BUILD_DIR)"
 
 gcc:

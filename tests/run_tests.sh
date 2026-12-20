@@ -9,6 +9,7 @@ echo "=== Running ELFoscope C unit tests (${CC}) ==="
 "${BUILD_DIR}/test_header"
 "${BUILD_DIR}/test_program"
 "${BUILD_DIR}/test_validate"
+"${BUILD_DIR}/test_tui"
 
 echo "=== Building real ELF64 fixtures (${CC}) ==="
 "${CC}" -O2 -Wall -Wextra tests/fixtures/hello_fixture.c -o tests/fixtures/real_pie.elf
@@ -71,5 +72,102 @@ for mf in tests/fixtures/malformed_trunc.elf tests/fixtures/malformed_magic.elf 
     fi
     echo "  [OK] Rejected ${mf} cleanly (rc=1)"
 done
+
+echo "=== Testing TUI plain-text fallback ==="
+"${BIN}" tui --text tests/fixtures/real_pie.elf > "${BUILD_DIR}/tui_text_fallback.txt"
+grep -q "plain-text fallback" "${BUILD_DIR}/tui_text_fallback.txt"
+grep -q "ELF64" "${BUILD_DIR}/tui_text_fallback.txt"
+echo "  [OK] Plain-text fallback succeeded on real_pie.elf"
+
+echo "=== Testing TUI interactive PTY navigation, resize & clean exit ==="
+python3 - "${BIN}" "${BUILD_DIR}" <<'PY'
+import fcntl
+import os
+import pty
+import select
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+bin_path, build_dir = sys.argv[1], sys.argv[2]
+
+def set_winsize(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+def drain(fd, timeout_s=0.4):
+    out = []
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.08)
+        if r:
+            try:
+                chunk = os.read(fd, 8192)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out.append(chunk)
+        else:
+            if out:
+                break
+    return b"".join(out)
+
+# Scenario 1: Open real PIE ELF, navigate views 1..5, resize pane '+', resize PTY, quit with 'q'
+master, slave = pty.openpty()
+set_winsize(master, 30, 100)
+env = dict(os.environ, TERM="xterm-256color")
+proc = subprocess.Popen(
+    [bin_path, "tui", "tests/fixtures/real_pie.elf"],
+    stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True
+)
+os.close(slave)
+
+chunks = [drain(master, 0.8)]
+os.write(master, b"2")
+chunks.append(drain(master, 0.3))
+os.write(master, b"5")
+chunks.append(drain(master, 0.3))
+os.write(master, b"+")
+chunks.append(drain(master, 0.3))
+set_winsize(master, 24, 90)
+os.kill(proc.pid, signal.SIGWINCH)
+chunks.append(drain(master, 0.4))
+os.write(master, b"1")
+chunks.append(drain(master, 0.3))
+os.write(master, b"q")
+rc = proc.wait(timeout=3.0)
+chunks.append(drain(master, 0.2))
+os.close(master)
+
+raw = b"".join(chunks).decode("utf-8", errors="replace")
+assert rc == 0, f"expected rc=0 on 'q' exit, got {rc}"
+assert "\x1b[?1049h" in raw, "missing alt-screen enter"
+assert "\x1b[?1049l" in raw, "missing alt-screen restore on exit"
+assert "7f 45 4c 46" in raw, "missing real ELF hex bytes in view 5"
+with open(os.path.join(build_dir, "tui_demo_pty.raw"), "w", encoding="utf-8") as f:
+    f.write(raw)
+print("  [OK] PTY navigation (views 1/2/5, resize '+', SIGWINCH 90x24, clean 'q' exit)")
+
+# Scenario 2: Interrupt via SIGINT restores terminal cleanly
+master2, slave2 = pty.openpty()
+set_winsize(master2, 26, 92)
+proc2 = subprocess.Popen(
+    [bin_path, "tui", "tests/fixtures/real_exec.elf"],
+    stdin=slave2, stdout=slave2, stderr=slave2, env=env, close_fds=True
+)
+os.close(slave2)
+chunks2 = [drain(master2, 0.6)]
+os.kill(proc2.pid, signal.SIGINT)
+rc2 = proc2.wait(timeout=3.0)
+chunks2.append(drain(master2, 0.3))
+os.close(master2)
+raw2 = b"".join(chunks2).decode("utf-8", errors="replace")
+assert rc2 == 0, f"expected clean exit rc=0 on SIGINT, got {rc2}"
+assert "\x1b[?1049l" in raw2, "missing terminal restore after SIGINT"
+print("  [OK] PTY SIGINT exits cleanly and emits terminal restore sequence")
+PY
 
 echo "=== All ELFoscope checks PASSED (${CC}) ==="

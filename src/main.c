@@ -1,4 +1,5 @@
 #include "elfoscope.h"
+#include "elfo_tui.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +11,8 @@
 
 typedef enum {
     CMD_INSPECT = 0,
-    CMD_VALIDATE = 1
+    CMD_VALIDATE = 1,
+    CMD_TUI = 2
 } CliCommand;
 
 static void print_usage(FILE *out) {
@@ -20,6 +22,7 @@ static void print_usage(FILE *out) {
             "Usage:\n"
             "  elfoscope inspect [--json] <file>\n"
             "  elfoscope validate [--json] <file>\n"
+            "  elfoscope tui [--text] [<file>]\n"
             "  elfoscope --help | --version\n"
             "\n"
             "Scope (v0.1):\n"
@@ -277,6 +280,8 @@ int main(int argc, char **argv) {
         cmd = CMD_INSPECT;
     } else if (strcmp(argv[1], "validate") == 0) {
         cmd = CMD_VALIDATE;
+    } else if (strcmp(argv[1], "tui") == 0) {
+        cmd = CMD_TUI;
     } else {
         fprintf(stderr, "Unknown command: %s\n\n", argv[1]);
         print_usage(stderr);
@@ -284,10 +289,13 @@ int main(int argc, char **argv) {
     }
 
     bool json_mode = false;
+    bool text_fallback = false;
     const char *path = NULL;
     for (int i = 2; i < argc; i++) {
-        if (strcmp(argv[i], "--json") == 0) {
+        if (strcmp(argv[i], "--json") == 0 && cmd != CMD_TUI) {
             json_mode = true;
+        } else if (strcmp(argv[i], "--text") == 0 && cmd == CMD_TUI) {
+            text_fallback = true;
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 2;
@@ -297,6 +305,10 @@ int main(int argc, char **argv) {
             fprintf(stderr, "Unexpected extra argument: %s\n", argv[i]);
             return 2;
         }
+    }
+
+    if (cmd == CMD_TUI) {
+        return elfo_tui_run(path, text_fallback);
     }
 
     if (!path) {
