@@ -86,6 +86,8 @@ const char *elfo_status_str(ElfoStatus status) {
         return "malformed symbol table";
     case ELFO_ERR_BAD_RELOC:
         return "malformed relocation table";
+    case ELFO_ERR_BAD_ARCHIVE:
+        return "malformed static archive";
     default:
         return "unknown error";
     }
@@ -375,5 +377,95 @@ const char *elfo_x86_64_reloc_str(uint32_t r_type) {
             return "R_X86_64_PROC";
         }
         return "R_X86_64_UNKNOWN";
+    }
+}
+
+ElfoRelocClass elfo_x86_64_reloc_class(uint32_t r_type) {
+    switch (r_type) {
+    case ELFO_R_X86_64_NONE:
+        return ELFO_RCLASS_NONE;
+    case ELFO_R_X86_64_PC32:
+    case ELFO_R_X86_64_PLT32:
+    case ELFO_R_X86_64_PC16:
+    case ELFO_R_X86_64_PC8:
+    case ELFO_R_X86_64_PC64:
+    case ELFO_R_X86_64_GOTPC32:
+    case ELFO_R_X86_64_GOTOFF64:
+        return ELFO_RCLASS_PCREL;
+    case ELFO_R_X86_64_64:
+    case ELFO_R_X86_64_32:
+    case ELFO_R_X86_64_32S:
+    case ELFO_R_X86_64_16:
+    case ELFO_R_X86_64_8:
+    case ELFO_R_X86_64_SIZE32:
+    case ELFO_R_X86_64_SIZE64:
+        return ELFO_RCLASS_ABS;
+    case ELFO_R_X86_64_GOT32:
+    case ELFO_R_X86_64_GOTPCREL:
+    case ELFO_R_X86_64_GOTPCRELX:
+    case ELFO_R_X86_64_REX_GOTPCRELX:
+    case ELFO_R_X86_64_DTPMOD64:
+    case ELFO_R_X86_64_DTPOFF64:
+    case ELFO_R_X86_64_TPOFF64:
+    case ELFO_R_X86_64_TLSGD:
+    case ELFO_R_X86_64_TLSLD:
+    case ELFO_R_X86_64_DTPOFF32:
+    case ELFO_R_X86_64_GOTTPOFF:
+    case ELFO_R_X86_64_TPOFF32:
+        return ELFO_RCLASS_GOTTLS;
+    default:
+        return ELFO_RCLASS_OTHER;
+    }
+}
+
+const char *elfo_reloc_class_str(ElfoRelocClass rclass) {
+    switch (rclass) {
+    case ELFO_RCLASS_NONE:   return "none";
+    case ELFO_RCLASS_PCREL:  return "pc-relative";
+    case ELFO_RCLASS_ABS:    return "absolute";
+    case ELFO_RCLASS_GOTTLS: return "got-tls";
+    case ELFO_RCLASS_OTHER:  return "other";
+    default:                 return "unknown";
+    }
+}
+
+const char *elfo_link_verdict_str(ElfoLinkVerdict verdict) {
+    switch (verdict) {
+    case ELFO_LINK_VERDICT_READY: return "READY";
+    case ELFO_LINK_VERDICT_WARN:  return "WARN";
+    case ELFO_LINK_VERDICT_FAIL:  return "FAIL";
+    default:                      return "UNKNOWN";
+    }
+}
+
+const char *elfo_link_severity_str(ElfoLinkSeverity sev) {
+    switch (sev) {
+    case ELFO_LINK_SEV_INFO:  return "INFO";
+    case ELFO_LINK_SEV_WARN:  return "WARN";
+    case ELFO_LINK_SEV_ERROR: return "ERROR";
+    default:                  return "UNKNOWN";
+    }
+}
+
+const char *elfo_link_input_kind_str(ElfoLinkInputKind kind) {
+    switch (kind) {
+    case ELFO_LINK_INPUT_OBJECT:  return "object";
+    case ELFO_LINK_INPUT_ARCHIVE: return "archive";
+    case ELFO_LINK_INPUT_UNKNOWN:
+    default:                      return "invalid";
+    }
+}
+
+const char *elfo_link_sym_class_str(ElfoLinkSymClass sym_class) {
+    switch (sym_class) {
+    case ELFO_LSYM_UNRESOLVED:      return "unresolved";
+    case ELFO_LSYM_STRONG:          return "strong";
+    case ELFO_LSYM_WEAK:            return "weak";
+    case ELFO_LSYM_WEAK_OVERRIDDEN: return "weak-overridden";
+    case ELFO_LSYM_COMMON:          return "common";
+    case ELFO_LSYM_MULTI_COMMON:    return "multi-common";
+    case ELFO_LSYM_MULTI_STRONG:    return "duplicate-strong";
+    case ELFO_LSYM_WEAK_UNDEF:      return "weak-undef";
+    default:                        return "unknown";
     }
 }

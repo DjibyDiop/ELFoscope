@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define ELFOSCOPE_VERSION_STRING "0.4.0"
+#define ELFOSCOPE_VERSION_STRING "0.5.0"
 
 /* ELF64 layout constants (System V ABI / Linux x86-64) */
 #define ELFO_EHDR64_SIZE         64u
@@ -200,7 +200,8 @@ typedef enum {
     ELFO_ERR_CAPACITY = -14,
     ELFO_ERR_BAD_SHDR = -15,
     ELFO_ERR_BAD_SYM = -16,
-    ELFO_ERR_BAD_RELOC = -17
+    ELFO_ERR_BAD_RELOC = -17,
+    ELFO_ERR_BAD_ARCHIVE = -18
 } ElfoStatus;
 
 typedef enum {
@@ -643,6 +644,239 @@ ElfoStatus  elfo_run_security_audit(const ElfoAuditInput *input,
                                     ElfoAuditReport *out_report,
                                     ElfoAuditFinding *storage,
                                     size_t storage_capacity);
+
+/* Linker Intelligence Engine (elf_link.c) */
+#define ELFO_LINK_MAX_INPUTS       32u
+#define ELFO_LINK_MAX_OBJECTS      64u
+#define ELFO_LINK_MAX_SYMBOLS      512u
+#define ELFO_LINK_MAX_EDGES        512u
+#define ELFO_LINK_MAX_CYCLES       32u
+#define ELFO_LINK_MAX_RELOC_NOTES  128u
+
+typedef enum {
+    ELFO_LINK_INPUT_UNKNOWN = 0,
+    ELFO_LINK_INPUT_OBJECT  = 1,
+    ELFO_LINK_INPUT_ARCHIVE = 2
+} ElfoLinkInputKind;
+
+typedef enum {
+    ELFO_LSYM_UNRESOLVED      = 0,
+    ELFO_LSYM_STRONG          = 1,
+    ELFO_LSYM_WEAK            = 2,
+    ELFO_LSYM_WEAK_OVERRIDDEN = 3,
+    ELFO_LSYM_COMMON          = 4,
+    ELFO_LSYM_MULTI_COMMON    = 5,
+    ELFO_LSYM_MULTI_STRONG    = 6,
+    ELFO_LSYM_WEAK_UNDEF      = 7
+} ElfoLinkSymClass;
+
+typedef enum {
+    ELFO_RCLASS_NONE   = 0,
+    ELFO_RCLASS_PCREL  = 1,
+    ELFO_RCLASS_ABS    = 2,
+    ELFO_RCLASS_GOTTLS = 3,
+    ELFO_RCLASS_OTHER  = 4
+} ElfoRelocClass;
+
+typedef enum {
+    ELFO_LINK_SEV_INFO  = 0,
+    ELFO_LINK_SEV_WARN  = 1,
+    ELFO_LINK_SEV_ERROR = 2
+} ElfoLinkSeverity;
+
+typedef enum {
+    ELFO_LINK_VERDICT_READY = 0,
+    ELFO_LINK_VERDICT_WARN  = 1,
+    ELFO_LINK_VERDICT_FAIL  = 2
+} ElfoLinkVerdict;
+
+typedef struct {
+    const char *path;
+    ElfoBuffer  buf;
+} ElfoLinkInput;
+
+typedef struct {
+    char entry_symbol[96];
+    bool check_entry;
+    bool strict;
+} ElfoLinkConfig;
+
+typedef struct {
+    uint32_t          index;
+    ElfoLinkInputKind kind;
+    char              path[128];
+    uint32_t          member_count;
+    uint32_t          needed_member_count;
+    uint32_t          unused_member_count;
+    bool              valid;
+} ElfoLinkInputInfo;
+
+typedef struct {
+    uint32_t obj_index;
+    uint32_t input_index;
+    bool     from_archive;
+    bool     archive_needed;
+    bool     single_pass_extracted;
+    bool     valid_elf;
+    bool     has_note_gnu_stack;
+    bool     exec_gnu_stack;
+    char     input_name[96];
+    char     member_name[96];
+    char     display_name[128];
+    uint64_t member_offset;
+    uint64_t member_size;
+    uint32_t defined_count;
+    uint32_t undef_count;
+    uint32_t common_count;
+    uint32_t reloc_count;
+} ElfoLinkObject;
+
+typedef struct {
+    char             name[96];
+    ElfoLinkSymClass sym_class;
+    int32_t          provider_obj;
+    uint32_t         provider_sym_idx;
+    uint8_t          provider_bind;
+    uint8_t          provider_type;
+    uint8_t          provider_vis;
+    uint16_t         provider_shndx;
+    uint64_t         provider_size;
+    uint64_t         provider_align;
+    uint32_t         strong_def_count;
+    uint32_t         weak_def_count;
+    uint32_t         common_def_count;
+    uint32_t         undef_ref_count;
+    uint32_t         weak_undef_ref_count;
+    uint32_t         reloc_ref_count;
+    int32_t          def_objs[4];
+    size_t           def_obj_count;
+    int32_t          ref_objs[4];
+    size_t           ref_obj_count;
+} ElfoLinkSymbol;
+
+typedef struct {
+    uint32_t consumer_obj;
+    uint32_t provider_obj;
+    char     symbol[96];
+    bool     crosses_archive;
+    bool     order_inversion;
+    uint32_t reloc_count;
+} ElfoLinkEdge;
+
+typedef struct {
+    uint32_t obj_indices[16];
+    size_t   length;
+    bool     crosses_archive_boundary;
+} ElfoLinkCycle;
+
+typedef struct {
+    uint32_t total_relocs;
+    uint32_t pc_rel_count;
+    uint32_t abs_count;
+    uint32_t got_tls_count;
+    uint32_t other_count;
+    uint32_t undef_reloc_count;
+    uint32_t non_pic_reloc_count;
+    uint32_t textrel_risk_count;
+    uint32_t oob_reloc_count;
+    uint32_t unaligned_reloc_count;
+    uint32_t signed32_risk_count;
+} ElfoLinkRelocStats;
+
+typedef struct {
+    uint32_t obj_index;
+    uint32_t reloc_index;
+    uint32_t r_type;
+    uint64_t r_offset;
+    int64_t  r_addend;
+    char     section_name[64];
+    char     target_name[64];
+    char     sym_name[96];
+    char     kind[32];
+    char     detail[160];
+} ElfoLinkRelocNote;
+
+typedef struct {
+    ElfoLinkInputInfo  inputs[ELFO_LINK_MAX_INPUTS];
+    size_t             input_count;
+    ElfoLinkObject     objects[ELFO_LINK_MAX_OBJECTS];
+    size_t             object_count;
+    ElfoLinkSymbol     symbols[ELFO_LINK_MAX_SYMBOLS];
+    size_t             symbol_count;
+    ElfoLinkEdge       edges[ELFO_LINK_MAX_EDGES];
+    size_t             edge_count;
+    ElfoLinkCycle      cycles[ELFO_LINK_MAX_CYCLES];
+    size_t             cycle_count;
+    uint32_t           topo_order[ELFO_LINK_MAX_OBJECTS];
+    size_t             topo_count;
+    bool               topo_has_cycle;
+    uint32_t           recommended_input_order[ELFO_LINK_MAX_INPUTS];
+    size_t             recommended_input_count;
+    ElfoLinkRelocStats reloc_stats;
+    ElfoLinkRelocNote  reloc_notes[ELFO_LINK_MAX_RELOC_NOTES];
+    size_t             reloc_note_count;
+    bool               truncated;
+} ElfoLinkGraph;
+
+typedef struct {
+    ElfoLinkSeverity severity;
+    ElfoStatus       status;
+    char             code[32];
+    char             symbol[96];
+    char             consumer[128];
+    char             provider[128];
+    char             reloc_ctx[96];
+    char             message[192];
+    char             hint[192];
+} ElfoLinkDiagnostic;
+
+typedef struct {
+    ElfoLinkDiagnostic *items;
+    size_t              capacity;
+    size_t              count;
+    size_t              dropped;
+    size_t              info_count;
+    size_t              warn_count;
+    size_t              error_count;
+    ElfoLinkVerdict     verdict;
+    bool                entry_checked;
+    bool                entry_found;
+    int32_t             entry_obj_index;
+    char                entry_symbol[96];
+    uint32_t            total_inputs;
+    uint32_t            total_objects;
+    uint32_t            archive_count;
+    uint32_t            archive_members_total;
+    uint32_t            archive_members_needed;
+    uint32_t            archive_members_unused;
+    uint32_t            strong_resolved_count;
+    uint32_t            weak_resolved_count;
+    uint32_t            weak_overridden_count;
+    uint32_t            common_symbol_count;
+    uint32_t            multi_common_count;
+    uint32_t            duplicate_strong_count;
+    uint32_t            unresolved_symbol_count;
+    uint32_t            weak_undef_count;
+    uint32_t            edge_count;
+    uint32_t            cycle_count;
+    uint32_t            archive_order_issues;
+    ElfoLinkRelocStats  reloc_stats;
+} ElfoLinkReport;
+
+void           elfo_link_config_init(ElfoLinkConfig *cfg);
+ElfoStatus     elfo_link_analyze(const ElfoLinkInput *inputs,
+                                 size_t input_count,
+                                 const ElfoLinkConfig *cfg,
+                                 ElfoLinkGraph *out_graph,
+                                 ElfoLinkReport *out_report,
+                                 ElfoLinkDiagnostic *diag_storage,
+                                 size_t diag_capacity);
+ElfoRelocClass elfo_x86_64_reloc_class(uint32_t r_type);
+const char    *elfo_reloc_class_str(ElfoRelocClass rclass);
+const char    *elfo_link_verdict_str(ElfoLinkVerdict verdict);
+const char    *elfo_link_severity_str(ElfoLinkSeverity sev);
+const char    *elfo_link_input_kind_str(ElfoLinkInputKind kind);
+const char    *elfo_link_sym_class_str(ElfoLinkSymClass sym_class);
 
 #ifdef __cplusplus
 }

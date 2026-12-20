@@ -13,6 +13,110 @@ echo "=== Building real ELF64 fixtures (${CC}) ==="
 "${CC}" -O2 -no-pie -Wl,-z,norelro -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_norelro.elf"
 "${CC}" -O2 -Wl,-z,execstack -Wall -Wextra tests/fixtures/hello_fixture.c -o "${BUILD_DIR}/real_execstack.elf"
 
+echo "=== Building Linker Intelligence real .o / ar .a fixtures (${CC}) ==="
+LFIX="${BUILD_DIR}/link_fixtures"
+mkdir -p "${LFIX}"
+cat > "${LFIX}/start_main.c" <<'EOF'
+extern int compute_total(int a, int b);
+int _start(void) { return compute_total(3, 4); }
+EOF
+cat > "${LFIX}/mid_logic.c" <<'EOF'
+extern int add_fast(int a, int b);
+extern int mul_fast(int a, int b);
+int compute_total(int a, int b) { return add_fast(a, b) + mul_fast(a, b); }
+EOF
+cat > "${LFIX}/leaf_add_very_long_member_name.c" <<'EOF'
+int add_fast(int a, int b) { return a + b; }
+EOF
+cat > "${LFIX}/leaf_mul.c" <<'EOF'
+int mul_fast(int a, int b) { return a * b; }
+EOF
+cat > "${LFIX}/unused_dead.c" <<'EOF'
+int unused_dead_fn(int x) { return x * 7; }
+EOF
+cat > "${LFIX}/weak_base.c" <<'EOF'
+int common_buf[4];
+__attribute__((weak)) int weak_hook(void) { return 1; }
+__attribute__((weak)) int only_weak(void) { return 2; }
+EOF
+cat > "${LFIX}/weak_over.c" <<'EOF'
+int common_buf[8];
+int weak_hook(void) { return 99; }
+EOF
+cat > "${LFIX}/weak_caller.c" <<'EOF'
+extern int weak_hook(void);
+extern int only_weak(void);
+extern int common_buf[];
+int call_weak(void) { return weak_hook() + only_weak() + common_buf[0]; }
+EOF
+cat > "${LFIX}/undef_caller.c" <<'EOF'
+extern int missing_external_sym(int x);
+int undef_entry(void) { return missing_external_sym(5); }
+EOF
+cat > "${LFIX}/dup_a.c" <<'EOF'
+int collide_fn(void) { return 1; }
+EOF
+cat > "${LFIX}/dup_b.c" <<'EOF'
+int collide_fn(void) { return 2; }
+EOF
+cat > "${LFIX}/cyc_entry.c" <<'EOF'
+extern int cyc_a1(int n);
+int cyc_entry(void) { return cyc_a1(3); }
+EOF
+cat > "${LFIX}/cyc_a1.c" <<'EOF'
+extern int cyc_b1(int n);
+int cyc_a1(int n) { return (n <= 0) ? 0 : cyc_b1(n - 1); }
+EOF
+cat > "${LFIX}/cyc_a2.c" <<'EOF'
+extern int cyc_b1(int n);
+int cyc_a2(int n) { return (n <= 0) ? 1 : cyc_b1(n - 1); }
+EOF
+cat > "${LFIX}/cyc_b1.c" <<'EOF'
+extern int cyc_a2(int n);
+int cyc_b1(int n) { return (n <= 0) ? 2 : cyc_a2(n - 1); }
+EOF
+cat > "${LFIX}/obj_cyc_a.c" <<'EOF'
+extern int obj_cyc_b(int n);
+int obj_cyc_a(int n) { return (n <= 0) ? 0 : obj_cyc_b(n - 1); }
+EOF
+cat > "${LFIX}/obj_cyc_b.c" <<'EOF'
+extern int obj_cyc_a(int n);
+int obj_cyc_b(int n) { return (n <= 0) ? 1 : obj_cyc_a(n - 1); }
+EOF
+cat > "${LFIX}/nopic_test.c" <<'EOF'
+extern int ext_data;
+extern int ext_fn(int);
+int call_ext(int x) { return ext_fn(x) + ext_data; }
+void *addr_ext(void) { return (void *)&ext_fn; }
+EOF
+
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/start_main.c" -o "${LFIX}/start_main.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/mid_logic.c" -o "${LFIX}/mid_logic.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/leaf_add_very_long_member_name.c" -o "${LFIX}/leaf_add_very_long_member_name.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/leaf_mul.c" -o "${LFIX}/leaf_mul.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/unused_dead.c" -o "${LFIX}/unused_dead.o"
+rm -f "${LFIX}/libmath.a"
+ar rcs "${LFIX}/libmath.a" "${LFIX}/leaf_add_very_long_member_name.o" "${LFIX}/leaf_mul.o" "${LFIX}/unused_dead.o"
+
+"${CC}" -O2 -fPIC -fcommon -Wall -Wextra -c "${LFIX}/weak_base.c" -o "${LFIX}/weak_base.o"
+"${CC}" -O2 -fPIC -fcommon -Wall -Wextra -c "${LFIX}/weak_over.c" -o "${LFIX}/weak_over.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/weak_caller.c" -o "${LFIX}/weak_caller.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/undef_caller.c" -o "${LFIX}/undef_caller.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/dup_a.c" -o "${LFIX}/dup_a.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/dup_b.c" -o "${LFIX}/dup_b.o"
+
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/cyc_entry.c" -o "${LFIX}/cyc_entry.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/cyc_a1.c" -o "${LFIX}/cyc_a1.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/cyc_a2.c" -o "${LFIX}/cyc_a2.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/cyc_b1.c" -o "${LFIX}/cyc_b1.o"
+rm -f "${LFIX}/libcyc_a.a" "${LFIX}/libcyc_b.a"
+ar rcs "${LFIX}/libcyc_a.a" "${LFIX}/cyc_a1.o" "${LFIX}/cyc_a2.o"
+ar rcs "${LFIX}/libcyc_b.a" "${LFIX}/cyc_b1.o"
+
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/obj_cyc_a.c" -o "${LFIX}/obj_cyc_a.o"
+"${CC}" -O2 -fPIC -Wall -Wextra -c "${LFIX}/obj_cyc_b.c" -o "${LFIX}/obj_cyc_b.o"
+"${CC}" -O2 -fno-pic -Wall -Wextra -c "${LFIX}/nopic_test.c" -o "${LFIX}/nopic_test.o"
+
 echo "=== Running ELFoscope C unit tests (${CC}) ==="
 "${BUILD_DIR}/test_header"
 "${BUILD_DIR}/test_program"
@@ -20,6 +124,7 @@ echo "=== Running ELFoscope C unit tests (${CC}) ==="
 "${BUILD_DIR}/test_symbol"
 "${BUILD_DIR}/test_validate"
 "${BUILD_DIR}/test_audit"
+"${BUILD_DIR}/test_link" "${LFIX}"
 "${BUILD_DIR}/test_tui"
 
 for f in tests/fixtures/real_pie.elf tests/fixtures/real_exec.elf "${BUILD_DIR}/real_rel.o"; do
@@ -77,7 +182,7 @@ echo "=== Testing Security Audit CLI & JSON on real hardened/insecure binaries =
 python3 - "${BUILD_DIR}/audit_full_relro.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d["tool"] == "ELFoscope" and d["version"] == "0.4.0"
+assert d["tool"] == "ELFoscope" and d["version"] == "0.5.0"
 assert d["verdict"] == "PASS", f"expected PASS on full RELRO PIE, got {d['verdict']}: {d['findings']}"
 assert d["risk_score"] == 0
 assert d["mitigations"]["pie_or_dyn"] is True
@@ -141,6 +246,77 @@ assert d["valid"] is True
 assert "symbols" in d and "relocations" in d and "audit" in d
 assert d["audit"]["verdict"] == "PASS"
 print("  [OK] inspect --audit --json preserved contract and included audit object")
+PY
+
+echo "=== Testing Linker Intelligence CLI & JSON on real .o and ar .a fixtures ==="
+"${BIN}" link --json "${LFIX}/start_main.o" "${LFIX}/mid_logic.o" "${LFIX}/libmath.a" > "${BUILD_DIR}/link_ready.json"
+"${BIN}" link "${LFIX}/start_main.o" "${LFIX}/mid_logic.o" "${LFIX}/libmath.a" > "${BUILD_DIR}/link_ready.txt"
+python3 - "${BUILD_DIR}/link_ready.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["tool"] == "ELFoscope" and d["version"] == "0.5.0" and d["command"] == "link"
+assert d["verdict"] == "READY"
+assert d["entry"]["found"] is True and d["entry"]["symbol"] == "_start"
+assert d["summary"]["archive_members_needed"] == 2
+assert d["summary"]["archive_members_unused"] == 1
+assert len(d["topological_order"]) == 4
+print("  [OK] link --json READY on real .o + libmath.a (SVR4 // longname + archive pruning)")
+PY
+
+set +e
+"${BIN}" link --json "${LFIX}/libmath.a" "${LFIX}/start_main.o" "${LFIX}/mid_logic.o" > "${BUILD_DIR}/link_bad_order.json"
+rc_order=$?
+set -e
+if [[ ${rc_order} -ne 1 ]]; then
+    echo "[FAIL] Expected rc=1 on bad archive link order, got ${rc_order}"
+    exit 1
+fi
+python3 - "${BUILD_DIR}/link_bad_order.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "FAIL"
+codes = {diag["code"] for diag in d["diagnostics"]}
+assert "ELFO-LNK-ARCHIVE-ORDER" in codes
+assert d["recommended_input_order"][-1].endswith("libmath.a")
+print("  [OK] link --json detected ELFO-LNK-ARCHIVE-ORDER and recommended corrected order (rc=1)")
+PY
+
+set +e
+"${BIN}" link --json --entry cyc_entry "${LFIX}/cyc_entry.o" "${LFIX}/libcyc_a.a" "${LFIX}/libcyc_b.a" > "${BUILD_DIR}/link_cycle.json"
+rc_cyc=$?
+set -e
+if [[ ${rc_cyc} -ne 1 ]]; then
+    echo "[FAIL] Expected rc=1 on archive dependency cycle, got ${rc_cyc}"
+    exit 1
+fi
+python3 - "${BUILD_DIR}/link_cycle.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "FAIL"
+assert d["summary"]["cycles"] >= 1
+assert any(c["crosses_archive_boundary"] for c in d["cycles"])
+codes = {diag["code"] for diag in d["diagnostics"]}
+assert "ELFO-LNK-CYCLE" in codes
+print("  [OK] link --json detected circular static archive cycle (rc=1)")
+PY
+
+set +e
+"${BIN}" link --strict --json --entry addr_ext "${LFIX}/nopic_test.o" > "${BUILD_DIR}/link_nopic.json"
+rc_np=$?
+set -e
+if [[ ${rc_np} -ne 1 ]]; then
+    echo "[FAIL] Expected rc=1 on -fno-pic --strict check, got ${rc_np}"
+    exit 1
+fi
+python3 - "${BUILD_DIR}/link_nopic.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["verdict"] == "FAIL"
+assert d["relocation_intelligence"]["non_pic"] > 0
+assert d["relocation_intelligence"]["textrel_risk"] > 0
+codes = {diag["code"] for diag in d["diagnostics"]}
+assert "ELFO-LNK-RELOC-NONPIC" in codes and "ELFO-LNK-TEXTREL-RISK" in codes
+print("  [OK] link --strict --json flagged -fno-pic R_X86_64_32 / PC32 / TEXTREL risks (rc=1)")
 PY
 
 echo "=== Testing malformed ELF fixtures via CLI ==="

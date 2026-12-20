@@ -1,11 +1,11 @@
-# ELFoscope Technical Specification (v0.4)
+# ELFoscope Technical Specification (v0.5)
 
 > **Understand every ELF binary.**  
 > A lightweight, dependency-free ELF inspection and validation toolkit written in C11.
 
-## 1. Scope of v0.4
+## 1. Scope of v0.5
 
-ELFoscope v0.4 implements strict static inspection, structural validation, and rule-based security auditing for:
+ELFoscope v0.5 implements strict static inspection, structural validation, rule-based security auditing, and multi-object/archive linker intelligence for:
 
 - **Target format**: ELF64 (`EI_CLASS = 2`)
 - **Endianness**: Little-endian (`EI_DATA = 1`)
@@ -18,8 +18,9 @@ ELFoscope v0.4 implements strict static inspection, structural validation, and r
   - Full `Elf64_Sym` (`24` bytes) decoding for `SHT_SYMTAB` and `SHT_DYNSYM`, linked `STRTAB` resolution, `SHT_SYMTAB_SHNDX` lookup, binding/type/visibility classification, and `STN_UNDEF` / `sh_info` ordering / `st_shndx` checks
   - Full `Elf64_Rela` (`24` bytes) and `Elf64_Rel` (`16` bytes) decoding with `r_info` unpacking (`sym_idx`, `r_type`), signed `r_addend`, `x86-64` relocation names, symbol resolution, `sh_info` bounds, and `ET_REL` `r_offset` bounds checks
   - Rule-based Security Audit Engine (`elfo_run_security_audit()`) evaluating segments, sections, symbols, relocations, `.dynamic` mitigation tags (`DT_BIND_NOW`/`DF_BIND_NOW`/`DF_1_NOW`, `DT_TEXTREL`/`DF_TEXTREL`, `DF_1_PIE`), header cross-consistency, configurable `min_severity`, `fail_threshold`, rule disabling, risk scoring (`0..100`), and `PASS`/`WARN`/`FAIL` verdicts
+  - Zero-`malloc` Linker Intelligence Engine (`elfo_link_analyze()`) parsing 1..N `ET_REL` `.o` objects and UNIX `ar` (`"!<arch>\n"`) static archives (including SVR4 `//` longnames & GNU `/` index), constructing directed dependency graphs, simulating single-pass `ld` archive extraction vs demand closure, detecting circular dependencies and archive order inversions, computing topological link order, classifying symbol linkage (strong, weak override, `SHN_COMMON`, duplicate strong, unresolved, entry symbol), and performing x86-64 relocation constraint intelligence (`PC-rel`, `Abs`, `GOT/TLS`, `-fno-pic` `R_X86_64_32`/`PC32`, `TEXTREL` risk, 32-bit addends, alignment, bounds)
 
-### Explicitly Unsupported in v0.4
+### Explicitly Unsupported in v0.5
 
 - **ELF32** (`EI_CLASS = 1`) and **big-endian** (`EI_DATA = 2`) binaries (rejected deterministically with explicit status codes)
 - Non-x86-64 architectures (`e_machine != 62`)
@@ -107,8 +108,36 @@ ELFoscope v0.4 implements strict static inspection, structural validation, and r
 | `AUD-REL-NO-BIND-NOW` | `relocation` | `LOW`/`MED` | `GLOB_DAT`/`JUMP_SLOT` without `BIND_NOW` (Partial RELRO) |
 | `AUD-REL-SUSPICIOUS` | `relocation` | `LOW`/`MED` | `R_X86_64_COPY`, `R_X86_64_IRELATIVE`, or out-of-range `R_X86_64_RELATIVE` addend |
 
-## 5. CLI Exit Codes
+## 5. Linker Intelligence Rules (`elf_link.c`)
 
-- `0`: Command succeeded; for `validate`, zero `ERROR` or `SECURITY` findings; for `audit`, verdict is `PASS` or `WARN` (`--strict` fails on `LOW`+ or `>= --min-severity`).
-- `1`: Parse failure, validation `ERROR`/`SECURITY` finding, or `audit` verdict `FAIL`.
+| Diagnostic Code | Severity | Condition Checked |
+| :--- | :--- | :--- |
+| `ELFO-LNK-BAD-INPUT` | `ERROR` | Non-ELF/non-`ar` input or malformed slice |
+| `ELFO-LNK-NOT-REL` | `ERROR` | Input ELF is not `ET_REL` (e.g. `ET_EXEC` or `ET_DYN`) |
+| `ELFO-LNK-ARCHIVE-THIN` | `ERROR` | Unsupported `!<thin>\n` archive |
+| `ELFO-LNK-ARCHIVE-BAD` | `ERROR` | Invalid `ar_fmag`, decimal `ar_size`, or SVR4 `//` longname offset |
+| `ELFO-LNK-ARCHIVE-TRUNCATED` | `ERROR` | Truncated `ar` member header or payload |
+| `ELFO-LNK-ARCHIVE-EMPTY` | `WARN` | Static archive contains zero ELF object members |
+| `ELFO-LNK-BAD-OBJECT` | `ERROR` | Corrupt `ET_REL` ELF64 object |
+| `ELFO-LNK-UNRESOLVED` | `ERROR` | Undefined `STB_GLOBAL` symbol lacks provider across active objects |
+| `ELFO-LNK-WEAK-UNDEF` | `INFO` | Undefined `STB_WEAK` symbol (resolves to `0x0`) |
+| `ELFO-LNK-DUP-SYMBOL` | `ERROR` | Multiple strong definitions of the same symbol |
+| `ELFO-LNK-WEAK-OVERRIDE` | `INFO` | Strong definition overrides weak definition(s) |
+| `ELFO-LNK-MULTI-COMMON` | `WARN` | Multiple `SHN_COMMON` tentative definitions merged |
+| `ELFO-LNK-ARCHIVE-ORDER` | `ERROR` | Archive member needed by consumer appears too early for single-pass `ld` |
+| `ELFO-LNK-ARCHIVE-UNUSED` | `INFO` | Unused static archive member(s) pruned from link |
+| `ELFO-LNK-CYCLE` | `ERROR`/`WARN` | Circular symbol dependency (`ERROR` across static `.a` boundaries, `WARN` across `.o` only) |
+| `ELFO-LNK-ENTRY-MISSING` | `ERROR`/`WARN` | Entry symbol missing (`ERROR` for explicit `--entry`, `WARN` for default `_start`) |
+| `ELFO-LNK-RELOC-OOB` | `ERROR` | Relocation `r_offset + width` exceeds target section bounds or targets `NOBITS` |
+| `ELFO-LNK-RELOC-NONPIC` | `WARN` | Non-PIC `R_X86_64_32`/`32S` in `SHF_ALLOC` section |
+| `ELFO-LNK-RELOC-PC32-EXT` | `WARN` | `R_X86_64_PC32` against external `SHN_UNDEF` symbol without `PLT32`/`GOTPCREL` |
+| `ELFO-LNK-TEXTREL-RISK` | `WARN` | Absolute relocation in read-only or executable `SHF_ALLOC` section |
+| `ELFO-LNK-RELOC-ADDEND32` | `WARN` | 32-bit relocation addend risks signed/unsigned 32-bit overflow |
+| `ELFO-LNK-RELOC-ALIGN` | `WARN` | Unaligned relocation `r_offset` in non-code `SHF_ALLOC` data section |
+| `ELFO-LNK-EXEC-STACK` | `WARN` | Object requests executable stack via `.note.GNU-stack` `SHF_EXECINSTR` |
+
+## 6. CLI Exit Codes
+
+- `0`: Command succeeded; for `validate`, zero `ERROR` or `SECURITY` findings; for `audit`, verdict is `PASS` or `WARN` (`--strict` fails on `LOW`+ or `>= --min-severity`); for `link`, verdict is `READY` or `WARN` (`--strict` fails on any `WARN`).
+- `1`: Parse failure, validation `ERROR`/`SECURITY` finding, `audit` verdict `FAIL`, or `link` verdict `FAIL`.
 - `2`: Invalid CLI arguments or file I/O failure.

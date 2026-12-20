@@ -17,7 +17,8 @@ typedef enum {
     CMD_INSPECT = 0,
     CMD_VALIDATE = 1,
     CMD_TUI = 2,
-    CMD_AUDIT = 3
+    CMD_AUDIT = 3,
+    CMD_LINK = 4
 } CliCommand;
 
 static void print_usage(FILE *out) {
@@ -28,6 +29,7 @@ static void print_usage(FILE *out) {
             "  elfoscope inspect [--json] [--audit] [audit-opts] <file>\n"
             "  elfoscope validate [--json] [--audit] [audit-opts] <file>\n"
             "  elfoscope audit [--json] [audit-opts] <file>\n"
+            "  elfoscope link <input1.o|lib1.a> [input2.o|lib2.a ...] [--entry <sym>] [--json] [--strict]\n"
             "  elfoscope tui [--text] [<file>]\n"
             "  elfoscope --help | --version\n"
             "\n"
@@ -37,8 +39,13 @@ static void print_usage(FILE *out) {
             "  --strict                                 Exit 1 on any LOW+ finding (or >= min-severity)\n"
             "  --fail-on <info|low|med|high|crit>       Explicit failure threshold\n"
             "\n"
-            "Scope (v0.4):\n"
-            "  ELF64 little-endian x86-64 headers, Phdrs, Shdrs, symbols, relocations, and security audit.\n"
+            "Link options:\n"
+            "  --entry <sym>                            Expected entry symbol (default: _start)\n"
+            "  --strict                                 Treat linker warnings as failures (exit 1)\n"
+            "  --json                                   Emit structured JSON linker report\n"
+            "\n"
+            "Scope (v0.5):\n"
+            "  ELF64 little-endian x86-64 inspection, security audit, and multi-object/archive linker intelligence.\n"
             "  Never loads or executes inspected binaries.\n",
             ELFOSCOPE_VERSION_STRING);
 }
@@ -622,6 +629,18 @@ static void render_text(FILE *out,
             sym_summary->weak_count, sym_summary->common_count, sym_summary->abs_count);
     fprintf(out, "  Relocations      : %u RELA, %u REL (unresolved=%u)\n",
             sym_summary->rela_count, sym_summary->rel_count, sym_summary->unresolved_reloc_count);
+    if (reloc_count > 0u) {
+        uint32_t pc_c = 0u, abs_c = 0u, got_c = 0u, oth_c = 0u;
+        for (size_t i = 0u; i < reloc_count; i++) {
+            ElfoRelocClass rc = elfo_x86_64_reloc_class(relocs[i].r_type);
+            if (rc == ELFO_RCLASS_PCREL) pc_c++;
+            else if (rc == ELFO_RCLASS_ABS) abs_c++;
+            else if (rc == ELFO_RCLASS_GOTTLS) got_c++;
+            else if (rc != ELFO_RCLASS_NONE) oth_c++;
+        }
+        fprintf(out, "  Reloc classes    : PC-rel=%u, Abs=%u, GOT/TLS=%u, Other=%u\n",
+                pc_c, abs_c, got_c, oth_c);
+    }
     if (summary->has_load_bounds) {
         fprintf(out, "  Virtual span     : 0x%llx .. 0x%llx\n",
                 (unsigned long long)summary->min_vaddr,
@@ -641,6 +660,401 @@ static void render_text(FILE *out,
 
     if (include_audit && audit_cfg && audit_rep) {
         render_audit_text(out, audit_cfg, audit_rep);
+    }
+}
+
+static void render_link_json(FILE *out,
+                             ElfoStatus status,
+                             const ElfoLinkConfig *cfg,
+                             const ElfoLinkGraph *graph,
+                             const ElfoLinkReport *rep) {
+    const char *entry_prov = (rep->entry_found && rep->entry_obj_index >= 0 &&
+                              (size_t)rep->entry_obj_index < graph->object_count)
+                             ? graph->objects[rep->entry_obj_index].display_name
+                             : "";
+
+    fprintf(out, "{\n");
+    fprintf(out, "  \"tool\": \"ELFoscope\",\n");
+    fprintf(out, "  \"version\": \"%s\",\n", ELFOSCOPE_VERSION_STRING);
+    fprintf(out, "  \"command\": \"link\",\n");
+    fprintf(out, "  \"status_code\": %d,\n", (int)status);
+    fprintf(out, "  \"status\": ");
+    print_json_escaped(out, elfo_status_str(status));
+    fprintf(out, ",\n");
+    fprintf(out, "  \"verdict\": \"%s\",\n", elfo_link_verdict_str(rep->verdict));
+    fprintf(out, "  \"strict\": %s,\n", cfg->strict ? "true" : "false");
+    fprintf(out, "  \"truncated\": %s,\n", graph->truncated ? "true" : "false");
+
+    fprintf(out, "  \"entry\": {\n");
+    fprintf(out, "    \"symbol\": ");
+    print_json_escaped(out, rep->entry_symbol);
+    fprintf(out, ",\n");
+    fprintf(out, "    \"checked\": %s,\n", rep->entry_checked ? "true" : "false");
+    fprintf(out, "    \"found\": %s,\n", rep->entry_found ? "true" : "false");
+    fprintf(out, "    \"provider_object\": ");
+    print_json_escaped(out, entry_prov);
+    fprintf(out, "\n  },\n");
+
+    fprintf(out, "  \"summary\": {\n");
+    fprintf(out, "    \"inputs\": %u,\n", rep->total_inputs);
+    fprintf(out, "    \"objects\": %u,\n", rep->total_objects);
+    fprintf(out, "    \"archives\": %u,\n", rep->archive_count);
+    fprintf(out, "    \"archive_members_total\": %u,\n", rep->archive_members_total);
+    fprintf(out, "    \"archive_members_needed\": %u,\n", rep->archive_members_needed);
+    fprintf(out, "    \"archive_members_unused\": %u,\n", rep->archive_members_unused);
+    fprintf(out, "    \"strong_resolved\": %u,\n", rep->strong_resolved_count);
+    fprintf(out, "    \"weak_resolved\": %u,\n", rep->weak_resolved_count);
+    fprintf(out, "    \"weak_overridden\": %u,\n", rep->weak_overridden_count);
+    fprintf(out, "    \"common_symbols\": %u,\n", rep->common_symbol_count);
+    fprintf(out, "    \"multi_common\": %u,\n", rep->multi_common_count);
+    fprintf(out, "    \"duplicate_strong\": %u,\n", rep->duplicate_strong_count);
+    fprintf(out, "    \"unresolved_symbols\": %u,\n", rep->unresolved_symbol_count);
+    fprintf(out, "    \"weak_undef\": %u,\n", rep->weak_undef_count);
+    fprintf(out, "    \"edges\": %u,\n", rep->edge_count);
+    fprintf(out, "    \"cycles\": %u,\n", rep->cycle_count);
+    fprintf(out, "    \"archive_order_issues\": %u,\n", rep->archive_order_issues);
+    fprintf(out, "    \"errors\": %zu,\n", rep->error_count);
+    fprintf(out, "    \"warnings\": %zu,\n", rep->warn_count);
+    fprintf(out, "    \"info\": %zu\n", rep->info_count);
+    fprintf(out, "  },\n");
+
+    fprintf(out, "  \"inputs\": [\n");
+    for (size_t i = 0u; i < graph->input_count; i++) {
+        const ElfoLinkInputInfo *inp = &graph->inputs[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"index\": %u,\n", inp->index);
+        fprintf(out, "      \"path\": ");
+        print_json_escaped(out, inp->path);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"kind\": \"%s\",\n", elfo_link_input_kind_str(inp->kind));
+        fprintf(out, "      \"valid\": %s,\n", inp->valid ? "true" : "false");
+        fprintf(out, "      \"members_total\": %u,\n", inp->member_count);
+        fprintf(out, "      \"members_needed\": %u,\n", inp->needed_member_count);
+        fprintf(out, "      \"members_unused\": %u\n", inp->unused_member_count);
+        fprintf(out, "    }%s\n", (i + 1u < graph->input_count) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    fprintf(out, "  \"objects\": [\n");
+    for (size_t i = 0u; i < graph->object_count; i++) {
+        const ElfoLinkObject *o = &graph->objects[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"index\": %u,\n", o->obj_index);
+        fprintf(out, "      \"input_index\": %u,\n", o->input_index);
+        fprintf(out, "      \"display_name\": ");
+        print_json_escaped(out, o->display_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"input_name\": ");
+        print_json_escaped(out, o->input_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"member_name\": ");
+        print_json_escaped(out, o->member_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"from_archive\": %s,\n", o->from_archive ? "true" : "false");
+        fprintf(out, "      \"archive_needed\": %s,\n", o->archive_needed ? "true" : "false");
+        fprintf(out, "      \"single_pass_extracted\": %s,\n", o->single_pass_extracted ? "true" : "false");
+        fprintf(out, "      \"valid\": %s,\n", o->valid_elf ? "true" : "false");
+        fprintf(out, "      \"member_offset\": %llu,\n", (unsigned long long)o->member_offset);
+        fprintf(out, "      \"member_size\": %llu,\n", (unsigned long long)o->member_size);
+        fprintf(out, "      \"defined_count\": %u,\n", o->defined_count);
+        fprintf(out, "      \"undef_count\": %u,\n", o->undef_count);
+        fprintf(out, "      \"common_count\": %u,\n", o->common_count);
+        fprintf(out, "      \"reloc_count\": %u,\n", o->reloc_count);
+        fprintf(out, "      \"has_note_gnu_stack\": %s,\n", o->has_note_gnu_stack ? "true" : "false");
+        fprintf(out, "      \"exec_gnu_stack\": %s\n", o->exec_gnu_stack ? "true" : "false");
+        fprintf(out, "    }%s\n", (i + 1u < graph->object_count) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    size_t active_sym_total = 0u;
+    for (size_t i = 0u; i < graph->symbol_count; i++) {
+        const ElfoLinkSymbol *s = &graph->symbols[i];
+        if (s->strong_def_count + s->weak_def_count + s->common_def_count +
+            s->undef_ref_count + s->weak_undef_ref_count > 0u) {
+            active_sym_total++;
+        }
+    }
+    fprintf(out, "  \"symbols\": [\n");
+    size_t sym_emitted = 0u;
+    for (size_t i = 0u; i < graph->symbol_count; i++) {
+        const ElfoLinkSymbol *s = &graph->symbols[i];
+        if (s->strong_def_count + s->weak_def_count + s->common_def_count +
+            s->undef_ref_count + s->weak_undef_ref_count == 0u) {
+            continue;
+        }
+        const char *prov = (s->provider_obj >= 0 && (size_t)s->provider_obj < graph->object_count)
+                           ? graph->objects[s->provider_obj].display_name : "";
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"name\": ");
+        print_json_escaped(out, s->name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"class\": \"%s\",\n", elfo_link_sym_class_str(s->sym_class));
+        fprintf(out, "      \"provider_obj\": %d,\n", s->provider_obj);
+        fprintf(out, "      \"provider\": ");
+        print_json_escaped(out, prov);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"bind\": \"%s\",\n",
+                (s->provider_obj >= 0) ? elfo_sym_bind_str(s->provider_bind) : "UNDEF");
+        fprintf(out, "      \"type\": \"%s\",\n",
+                (s->provider_obj >= 0) ? elfo_sym_type_str(s->provider_type) : "NOTYPE");
+        fprintf(out, "      \"visibility\": \"%s\",\n",
+                (s->provider_obj >= 0) ? elfo_sym_vis_str(s->provider_vis) : "DEFAULT");
+        fprintf(out, "      \"size\": %llu,\n", (unsigned long long)s->provider_size);
+        fprintf(out, "      \"align\": %llu,\n", (unsigned long long)s->provider_align);
+        fprintf(out, "      \"strong_defs\": %u,\n", s->strong_def_count);
+        fprintf(out, "      \"weak_defs\": %u,\n", s->weak_def_count);
+        fprintf(out, "      \"common_defs\": %u,\n", s->common_def_count);
+        fprintf(out, "      \"undef_refs\": %u,\n", s->undef_ref_count);
+        fprintf(out, "      \"weak_undef_refs\": %u,\n", s->weak_undef_ref_count);
+        fprintf(out, "      \"reloc_refs\": %u\n", s->reloc_ref_count);
+        fprintf(out, "    }%s\n", (++sym_emitted < active_sym_total) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    fprintf(out, "  \"edges\": [\n");
+    for (size_t i = 0u; i < graph->edge_count; i++) {
+        const ElfoLinkEdge *e = &graph->edges[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"consumer_obj\": %u,\n", e->consumer_obj);
+        fprintf(out, "      \"consumer\": ");
+        print_json_escaped(out, graph->objects[e->consumer_obj].display_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"provider_obj\": %u,\n", e->provider_obj);
+        fprintf(out, "      \"provider\": ");
+        print_json_escaped(out, graph->objects[e->provider_obj].display_name);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"symbol\": ");
+        print_json_escaped(out, e->symbol);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"crosses_archive\": %s,\n", e->crosses_archive ? "true" : "false");
+        fprintf(out, "      \"order_inversion\": %s,\n", e->order_inversion ? "true" : "false");
+        fprintf(out, "      \"reloc_count\": %u\n", e->reloc_count);
+        fprintf(out, "    }%s\n", (i + 1u < graph->edge_count) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    fprintf(out, "  \"cycles\": [\n");
+    for (size_t i = 0u; i < graph->cycle_count; i++) {
+        const ElfoLinkCycle *cy = &graph->cycles[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"crosses_archive_boundary\": %s,\n",
+                cy->crosses_archive_boundary ? "true" : "false");
+        fprintf(out, "      \"objects\": [");
+        for (size_t k = 0u; k < cy->length; k++) {
+            print_json_escaped(out, graph->objects[cy->obj_indices[k]].display_name);
+            if (k + 1u < cy->length) {
+                fputs(", ", out);
+            }
+        }
+        fprintf(out, "]\n    }%s\n", (i + 1u < graph->cycle_count) ? "," : "");
+    }
+    fprintf(out, "  ],\n");
+
+    fprintf(out, "  \"topological_order\": [");
+    for (size_t i = 0u; i < graph->topo_count; i++) {
+        print_json_escaped(out, graph->objects[graph->topo_order[i]].display_name);
+        if (i + 1u < graph->topo_count) {
+            fputs(", ", out);
+        }
+    }
+    fprintf(out, "],\n");
+
+    fprintf(out, "  \"recommended_input_order\": [");
+    for (size_t i = 0u; i < graph->recommended_input_count; i++) {
+        print_json_escaped(out, graph->inputs[graph->recommended_input_order[i]].path);
+        if (i + 1u < graph->recommended_input_count) {
+            fputs(", ", out);
+        }
+    }
+    fprintf(out, "],\n");
+
+    const ElfoLinkRelocStats *rs = &rep->reloc_stats;
+    fprintf(out, "  \"relocation_intelligence\": {\n");
+    fprintf(out, "    \"total\": %u,\n", rs->total_relocs);
+    fprintf(out, "    \"pc_relative\": %u,\n", rs->pc_rel_count);
+    fprintf(out, "    \"absolute\": %u,\n", rs->abs_count);
+    fprintf(out, "    \"got_tls\": %u,\n", rs->got_tls_count);
+    fprintf(out, "    \"other\": %u,\n", rs->other_count);
+    fprintf(out, "    \"undef_relocs\": %u,\n", rs->undef_reloc_count);
+    fprintf(out, "    \"non_pic\": %u,\n", rs->non_pic_reloc_count);
+    fprintf(out, "    \"textrel_risk\": %u,\n", rs->textrel_risk_count);
+    fprintf(out, "    \"oob\": %u,\n", rs->oob_reloc_count);
+    fprintf(out, "    \"unaligned\": %u,\n", rs->unaligned_reloc_count);
+    fprintf(out, "    \"signed32_risk\": %u,\n", rs->signed32_risk_count);
+    fprintf(out, "    \"notes\": [\n");
+    for (size_t i = 0u; i < graph->reloc_note_count; i++) {
+        const ElfoLinkRelocNote *n = &graph->reloc_notes[i];
+        fprintf(out, "      {\n");
+        fprintf(out, "        \"obj_index\": %u,\n", n->obj_index);
+        fprintf(out, "        \"object\": ");
+        print_json_escaped(out, graph->objects[n->obj_index].display_name);
+        fprintf(out, ",\n");
+        fprintf(out, "        \"reloc_index\": %u,\n", n->reloc_index);
+        fprintf(out, "        \"type\": \"%s\",\n", elfo_x86_64_reloc_str(n->r_type));
+        fprintf(out, "        \"r_offset\": \"0x%llx\",\n", (unsigned long long)n->r_offset);
+        fprintf(out, "        \"r_addend\": %lld,\n", (long long)n->r_addend);
+        fprintf(out, "        \"section\": ");
+        print_json_escaped(out, n->section_name);
+        fprintf(out, ",\n");
+        fprintf(out, "        \"target_section\": ");
+        print_json_escaped(out, n->target_name);
+        fprintf(out, ",\n");
+        fprintf(out, "        \"symbol\": ");
+        print_json_escaped(out, n->sym_name);
+        fprintf(out, ",\n");
+        fprintf(out, "        \"kind\": ");
+        print_json_escaped(out, n->kind);
+        fprintf(out, ",\n");
+        fprintf(out, "        \"detail\": ");
+        print_json_escaped(out, n->detail);
+        fprintf(out, "\n      }%s\n", (i + 1u < graph->reloc_note_count) ? "," : "");
+    }
+    fprintf(out, "    ]\n");
+    fprintf(out, "  },\n");
+
+    fprintf(out, "  \"diagnostics\": [\n");
+    for (size_t i = 0u; i < rep->count; i++) {
+        const ElfoLinkDiagnostic *d = &rep->items[i];
+        fprintf(out, "    {\n");
+        fprintf(out, "      \"severity\": \"%s\",\n", elfo_link_severity_str(d->severity));
+        fprintf(out, "      \"code\": ");
+        print_json_escaped(out, d->code);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"symbol\": ");
+        print_json_escaped(out, d->symbol);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"consumer\": ");
+        print_json_escaped(out, d->consumer);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"provider\": ");
+        print_json_escaped(out, d->provider);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"reloc_context\": ");
+        print_json_escaped(out, d->reloc_ctx);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"message\": ");
+        print_json_escaped(out, d->message);
+        fprintf(out, ",\n");
+        fprintf(out, "      \"hint\": ");
+        print_json_escaped(out, d->hint);
+        fprintf(out, "\n    }%s\n", (i + 1u < rep->count) ? "," : "");
+    }
+    fprintf(out, "  ]\n");
+    fprintf(out, "}\n");
+}
+
+static void render_link_text(FILE *out,
+                             ElfoStatus status,
+                             const ElfoLinkConfig *cfg,
+                             const ElfoLinkGraph *graph,
+                             const ElfoLinkReport *rep) {
+    fprintf(out, "ELFoscope v%s — Linker Intelligence (%u input(s), %u object(s))\n",
+            ELFOSCOPE_VERSION_STRING, rep->total_inputs, rep->total_objects);
+    fprintf(out, "Verdict : %s (status=%s%s)\n",
+            elfo_link_verdict_str(rep->verdict),
+            elfo_status_str(status),
+            cfg->strict ? ", strict" : "");
+    if (rep->entry_checked) {
+        if (rep->entry_found && rep->entry_obj_index >= 0) {
+            fprintf(out, "Entry   : '%s' FOUND in %s\n",
+                    rep->entry_symbol,
+                    graph->objects[rep->entry_obj_index].display_name);
+        } else {
+            fprintf(out, "Entry   : '%s' MISSING\n", rep->entry_symbol);
+        }
+    }
+
+    fprintf(out, "\nInputs (%zu):\n", graph->input_count);
+    for (size_t i = 0u; i < graph->input_count; i++) {
+        const ElfoLinkInputInfo *inp = &graph->inputs[i];
+        fprintf(out, "  [%zu] %-7s %-4s %s",
+                i, elfo_link_input_kind_str(inp->kind),
+                inp->valid ? "OK" : "ERR", inp->path);
+        if (inp->kind == ELFO_LINK_INPUT_ARCHIVE) {
+            fprintf(out, " (members=%u, needed=%u, unused=%u)",
+                    inp->member_count, inp->needed_member_count, inp->unused_member_count);
+        }
+        fprintf(out, "\n");
+    }
+
+    fprintf(out, "\nLinkage Summary:\n");
+    fprintf(out, "  Symbols      : strong=%u weak=%u weak_overridden=%u common=%u multi_common=%u dup_strong=%u unresolved=%u weak_undef=%u\n",
+            rep->strong_resolved_count, rep->weak_resolved_count,
+            rep->weak_overridden_count, rep->common_symbol_count,
+            rep->multi_common_count, rep->duplicate_strong_count,
+            rep->unresolved_symbol_count, rep->weak_undef_count);
+    fprintf(out, "  Archives     : %u archive(s), %u total member(s), %u needed, %u unused, %u order issue(s)\n",
+            rep->archive_count, rep->archive_members_total,
+            rep->archive_members_needed, rep->archive_members_unused,
+            rep->archive_order_issues);
+
+    const ElfoLinkRelocStats *rs = &rep->reloc_stats;
+    fprintf(out, "  Relocations  : total=%u (PC-rel=%u, Abs=%u, GOT/TLS=%u, Other=%u) | undef=%u non-PIC=%u TEXTREL-risk=%u OOB=%u unaligned=%u s32-risk=%u\n",
+            rs->total_relocs, rs->pc_rel_count, rs->abs_count,
+            rs->got_tls_count, rs->other_count, rs->undef_reloc_count,
+            rs->non_pic_reloc_count, rs->textrel_risk_count,
+            rs->oob_reloc_count, rs->unaligned_reloc_count, rs->signed32_risk_count);
+
+    fprintf(out, "\nDependency Edges (%zu):\n", graph->edge_count);
+    if (graph->edge_count == 0u) {
+        fprintf(out, "  (none)\n");
+    } else {
+        for (size_t i = 0u; i < graph->edge_count; i++) {
+            const ElfoLinkEdge *e = &graph->edges[i];
+            fprintf(out, "  %s -> %s  [sym=%s, relocs=%u%s]\n",
+                    graph->objects[e->consumer_obj].display_name,
+                    graph->objects[e->provider_obj].display_name,
+                    e->symbol, e->reloc_count,
+                    e->order_inversion ? ", ORDER-INVERSION" : "");
+        }
+    }
+
+    if (graph->cycle_count > 0u) {
+        fprintf(out, "\nDependency Cycles (%zu):\n", graph->cycle_count);
+        for (size_t i = 0u; i < graph->cycle_count; i++) {
+            const ElfoLinkCycle *cy = &graph->cycles[i];
+            fprintf(out, "  [%zu]%s ", i, cy->crosses_archive_boundary ? " [ARCHIVE-BOUNDARY]" : "");
+            for (size_t k = 0u; k < cy->length; k++) {
+                fprintf(out, "%s -> ", graph->objects[cy->obj_indices[k]].display_name);
+            }
+            fprintf(out, "%s\n", graph->objects[cy->obj_indices[0]].display_name);
+        }
+    }
+
+    if (graph->topo_count > 0u) {
+        fprintf(out, "\nTopological Link Order%s:\n  ",
+                graph->topo_has_cycle ? " (broken at cycle)" : "");
+        for (size_t i = 0u; i < graph->topo_count; i++) {
+            fprintf(out, "%s%s",
+                    graph->objects[graph->topo_order[i]].display_name,
+                    (i + 1u < graph->topo_count) ? " -> " : "\n");
+        }
+    }
+
+    if (graph->recommended_input_count > 1u) {
+        fprintf(out, "Recommended Input Order:\n  ");
+        for (size_t i = 0u; i < graph->recommended_input_count; i++) {
+            fprintf(out, "%s%s",
+                    graph->inputs[graph->recommended_input_order[i]].path,
+                    (i + 1u < graph->recommended_input_count) ? " " : "\n");
+        }
+    }
+
+    fprintf(out, "\nDiagnostics (%zu: %zu error(s), %zu warning(s), %zu info):\n",
+            rep->count, rep->error_count, rep->warn_count, rep->info_count);
+    for (size_t i = 0u; i < rep->count; i++) {
+        const ElfoLinkDiagnostic *d = &rep->items[i];
+        fprintf(out, "  - [%s] %s", elfo_link_severity_str(d->severity), d->code);
+        if (d->symbol[0] != '\0') {
+            fprintf(out, " (%s)", d->symbol);
+        }
+        fprintf(out, ": %s\n", d->message);
+        if (d->reloc_ctx[0] != '\0') {
+            fprintf(out, "      Reloc: %s\n", d->reloc_ctx);
+        }
+        if (d->hint[0] != '\0') {
+            fprintf(out, "      Hint : %s\n", d->hint);
+        }
     }
 }
 
@@ -666,6 +1080,8 @@ int main(int argc, char **argv) {
         cmd = CMD_VALIDATE;
     } else if (strcmp(argv[1], "audit") == 0) {
         cmd = CMD_AUDIT;
+    } else if (strcmp(argv[1], "link") == 0) {
+        cmd = CMD_LINK;
     } else if (strcmp(argv[1], "tui") == 0) {
         cmd = CMD_TUI;
     } else {
@@ -681,24 +1097,40 @@ int main(int argc, char **argv) {
     bool explicit_fail_on = false;
     ElfoAuditConfig audit_cfg;
     elfo_audit_config_init(&audit_cfg);
+    ElfoLinkConfig link_cfg;
+    elfo_link_config_init(&link_cfg);
     const char *path = NULL;
+    const char *link_paths[ELFO_LINK_MAX_INPUTS];
+    size_t link_path_count = 0u;
 
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0 && cmd != CMD_TUI) {
             json_mode = true;
-        } else if (strcmp(argv[i], "--audit") == 0 && cmd != CMD_TUI) {
+        } else if (strcmp(argv[i], "--audit") == 0 && cmd != CMD_TUI && cmd != CMD_LINK) {
             audit_mode = true;
         } else if (strcmp(argv[i], "--strict") == 0 && cmd != CMD_TUI) {
             strict_mode = true;
-            audit_mode = true;
-        } else if (strcmp(argv[i], "--min-severity") == 0 && cmd != CMD_TUI) {
+            if (cmd == CMD_LINK) {
+                link_cfg.strict = true;
+            } else {
+                audit_mode = true;
+            }
+        } else if (strcmp(argv[i], "--entry") == 0 && cmd == CMD_LINK) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                fprintf(stderr, "Invalid or missing symbol name for --entry\n");
+                return 2;
+            }
+            snprintf(link_cfg.entry_symbol, sizeof(link_cfg.entry_symbol), "%s", argv[i + 1]);
+            link_cfg.check_entry = true;
+            i++;
+        } else if (strcmp(argv[i], "--min-severity") == 0 && cmd != CMD_TUI && cmd != CMD_LINK) {
             if (i + 1 >= argc || !elfo_audit_parse_severity(argv[i + 1], &audit_cfg.min_severity)) {
                 fprintf(stderr, "Invalid or missing value for --min-severity (expected info|low|med|high|crit)\n");
                 return 2;
             }
             audit_mode = true;
             i++;
-        } else if (strcmp(argv[i], "--fail-on") == 0 && cmd != CMD_TUI) {
+        } else if (strcmp(argv[i], "--fail-on") == 0 && cmd != CMD_TUI && cmd != CMD_LINK) {
             if (i + 1 >= argc || !elfo_audit_parse_severity(argv[i + 1], &audit_cfg.fail_threshold)) {
                 fprintf(stderr, "Invalid or missing value for --fail-on (expected info|low|med|high|crit)\n");
                 return 2;
@@ -706,7 +1138,7 @@ int main(int argc, char **argv) {
             explicit_fail_on = true;
             audit_mode = true;
             i++;
-        } else if (strcmp(argv[i], "--disable-rule") == 0 && cmd != CMD_TUI) {
+        } else if (strcmp(argv[i], "--disable-rule") == 0 && cmd != CMD_TUI && cmd != CMD_LINK) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "Missing rule ID for --disable-rule\n");
                 return 2;
@@ -722,6 +1154,12 @@ int main(int argc, char **argv) {
         } else if (argv[i][0] == '-') {
             fprintf(stderr, "Unknown option: %s\n", argv[i]);
             return 2;
+        } else if (cmd == CMD_LINK) {
+            if (link_path_count >= ELFO_LINK_MAX_INPUTS) {
+                fprintf(stderr, "Too many input files for 'link' (max %u)\n", ELFO_LINK_MAX_INPUTS);
+                return 2;
+            }
+            link_paths[link_path_count++] = argv[i];
         } else if (!path) {
             path = argv[i];
         } else {
@@ -730,7 +1168,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (strict_mode && !explicit_fail_on) {
+    if (strict_mode && !explicit_fail_on && cmd != CMD_LINK) {
         audit_cfg.fail_threshold = (audit_cfg.min_severity > ELFO_AUDIT_SEV_LOW)
                                    ? audit_cfg.min_severity
                                    : ELFO_AUDIT_SEV_LOW;
@@ -738,6 +1176,69 @@ int main(int argc, char **argv) {
 
     if (cmd == CMD_TUI) {
         return elfo_tui_run(path, text_fallback);
+    }
+
+    if (cmd == CMD_LINK) {
+        if (link_path_count == 0u) {
+            fprintf(stderr, "Missing input .o or .a files for 'link'.\n");
+            print_usage(stderr);
+            return 2;
+        }
+
+        uint8_t *bufs[ELFO_LINK_MAX_INPUTS];
+        ElfoLinkInput link_inputs[ELFO_LINK_MAX_INPUTS];
+        memset(bufs, 0, sizeof(bufs));
+        memset(link_inputs, 0, sizeof(link_inputs));
+
+        for (size_t k = 0u; k < link_path_count; k++) {
+            uint64_t fsz = 0ULL;
+            ElfoStatus io_st = elfo_file_query_size(link_paths[k], &fsz);
+            if (io_st != ELFO_OK) {
+                fprintf(stderr, "Error reading '%s': %s\n", link_paths[k], elfo_status_str(io_st));
+                for (size_t f = 0u; f < k; f++) free(bufs[f]);
+                return 2;
+            }
+            if (fsz > ELFO_CLI_MAX_FILE_BYTES) {
+                fprintf(stderr, "Error reading '%s': size %llu exceeds CLI limit (%llu bytes)\n",
+                        link_paths[k], (unsigned long long)fsz,
+                        (unsigned long long)ELFO_CLI_MAX_FILE_BYTES);
+                for (size_t f = 0u; f < k; f++) free(bufs[f]);
+                return 2;
+            }
+            size_t alloc_sz = (fsz > 0ULL) ? (size_t)fsz : 1u;
+            bufs[k] = (uint8_t *)malloc(alloc_sz);
+            if (!bufs[k]) {
+                fprintf(stderr, "Out of memory allocating %zu bytes for '%s'\n", alloc_sz, link_paths[k]);
+                for (size_t f = 0u; f < k; f++) free(bufs[f]);
+                return 2;
+            }
+            size_t nread = 0u;
+            io_st = elfo_file_read_bounded(link_paths[k], bufs[k], alloc_sz, &nread, NULL);
+            if (io_st != ELFO_OK) {
+                fprintf(stderr, "Error loading '%s': %s\n", link_paths[k], elfo_status_str(io_st));
+                for (size_t f = 0u; f <= k; f++) free(bufs[f]);
+                return 2;
+            }
+            link_inputs[k].path = link_paths[k];
+            (void)elfo_buf_init(&link_inputs[k].buf, bufs[k], nread);
+        }
+
+        static ElfoLinkGraph link_graph;
+        static ElfoLinkDiagnostic link_diags[256];
+        ElfoLinkReport link_rep;
+        ElfoStatus lst = elfo_link_analyze(link_inputs, link_path_count, &link_cfg,
+                                           &link_graph, &link_rep, link_diags, 256u);
+
+        if (json_mode) {
+            render_link_json(stdout, lst, &link_cfg, &link_graph, &link_rep);
+        } else {
+            render_link_text(stdout, lst, &link_cfg, &link_graph, &link_rep);
+        }
+
+        for (size_t k = 0u; k < link_path_count; k++) {
+            free(bufs[k]);
+        }
+        return (link_rep.verdict == ELFO_LINK_VERDICT_FAIL) ? 1 : 0;
     }
 
     if (!path) {
