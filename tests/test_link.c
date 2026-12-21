@@ -222,6 +222,95 @@ static size_t build_synthetic_reloc_obj(uint8_t *img, size_t cap) {
     return 0x500u + 9u * 64u;
 }
 
+static size_t build_sym_et_rel(uint8_t *img, size_t cap,
+                               uint16_t e_machine,
+                               const char *sym_name,
+                               uint8_t sym_bind, uint8_t sym_type,
+                               uint16_t sym_shndx, uint64_t sym_val, uint64_t sym_sz,
+                               const char *ref_name) {
+    if (cap < 2048u) return 0u;
+    memset(img, 0, 2048u);
+    const char shstr[] = "\0.text\0.symtab\0.strtab\0.shstrtab\0";
+    memcpy(img + 0x180u, shstr, sizeof(shstr));
+
+    char *str = (char *)(img + 0x200u);
+    size_t soff = 1u;
+    uint32_t s1_off = 0u, s2_off = 0u;
+    if (sym_name && sym_name[0] != '\0') {
+        size_t l = strlen(sym_name) + 1u;
+        s1_off = (uint32_t)soff;
+        memcpy(str + soff, sym_name, l);
+        soff += l;
+    }
+    if (ref_name && ref_name[0] != '\0') {
+        size_t l = strlen(ref_name) + 1u;
+        s2_off = (uint32_t)soff;
+        memcpy(str + soff, ref_name, l);
+        soff += l;
+    }
+
+    uint32_t nsyms = 1u + ((sym_name && sym_name[0]) ? 1u : 0u) + ((ref_name && ref_name[0]) ? 1u : 0u);
+    size_t cur_sym = 1u;
+    if (sym_name && sym_name[0]) {
+        uint8_t *se = img + 0x280u + cur_sym * 24u;
+        wr32(se + 0u, s1_off);
+        se[4] = (uint8_t)((sym_bind << 4) | (sym_type & 0x0Fu));
+        wr16(se + 6u, sym_shndx);
+        wr64(se + 8u, sym_val);
+        wr64(se + 16u, sym_sz);
+        cur_sym++;
+    }
+    if (ref_name && ref_name[0]) {
+        uint8_t *se = img + 0x280u + cur_sym * 24u;
+        wr32(se + 0u, s2_off);
+        se[4] = (uint8_t)((ELFO_STB_GLOBAL << 4) | ELFO_STT_NOTYPE);
+        wr16(se + 6u, ELFO_SHN_UNDEF);
+    }
+
+    img[0] = 0x7Fu; img[1] = 'E'; img[2] = 'L'; img[3] = 'F';
+    img[4] = ELFO_ELFCLASS64; img[5] = ELFO_ELFDATA2LSB; img[6] = 1u;
+    wr16(img + 16u, ELFO_ET_REL);
+    wr16(img + 18u, e_machine);
+    wr32(img + 20u, 1u);
+    wr64(img + 40u, 0x300ULL);
+    wr16(img + 52u, ELFO_EHDR64_SIZE);
+    wr16(img + 58u, ELFO_SHDR64_SIZE);
+    wr16(img + 60u, 5u);
+    wr16(img + 62u, 4u);
+
+    uint8_t *sh = img + 0x300u;
+    /* 1: .text */
+    wr32(sh + 64u * 1u + 0u, 1u);
+    wr32(sh + 64u * 1u + 4u, ELFO_SHT_PROGBITS);
+    wr64(sh + 64u * 1u + 8u, ELFO_SHF_ALLOC | ELFO_SHF_EXECINSTR);
+    wr64(sh + 64u * 1u + 24u, 0x40ULL);
+    wr64(sh + 64u * 1u + 32u, 4ULL);
+    wr64(sh + 64u * 1u + 48u, 16ULL);
+    /* 2: .symtab */
+    wr32(sh + 64u * 2u + 0u, 7u);
+    wr32(sh + 64u * 2u + 4u, ELFO_SHT_SYMTAB);
+    wr64(sh + 64u * 2u + 24u, 0x280ULL);
+    wr64(sh + 64u * 2u + 32u, (uint64_t)nsyms * 24ULL);
+    wr32(sh + 64u * 2u + 40u, 3u);
+    wr32(sh + 64u * 2u + 44u, 1u);
+    wr64(sh + 64u * 2u + 48u, 8ULL);
+    wr64(sh + 64u * 2u + 56u, 24ULL);
+    /* 3: .strtab */
+    wr32(sh + 64u * 3u + 0u, 15u);
+    wr32(sh + 64u * 3u + 4u, ELFO_SHT_STRTAB);
+    wr64(sh + 64u * 3u + 24u, 0x200ULL);
+    wr64(sh + 64u * 3u + 32u, (uint64_t)soff);
+    wr64(sh + 64u * 3u + 48u, 1ULL);
+    /* 4: .shstrtab */
+    wr32(sh + 64u * 4u + 0u, 23u);
+    wr32(sh + 64u * 4u + 4u, ELFO_SHT_STRTAB);
+    wr64(sh + 64u * 4u + 24u, 0x180ULL);
+    wr64(sh + 64u * 4u + 32u, sizeof(shstr));
+    wr64(sh + 64u * 4u + 48u, 1ULL);
+
+    return 0x300u + 5u * 64u;
+}
+
 int main(int argc, char **argv) {
     const char *fdir = (argc > 1 && argv[1][0] != '\0') ? argv[1] : "build/link_fixtures";
 
@@ -508,6 +597,140 @@ int main(int argc, char **argv) {
         CHECK(has_diag_code(&rep, "ELFO-LNK-RELOC-OOB"), "OOB reloc detected");
         CHECK(has_diag_code(&rep, "ELFO-LNK-RELOC-ADDEND32"), "signed 32-bit addend overflow detected");
         CHECK(has_diag_code(&rep, "ELFO-LNK-RELOC-ALIGN"), "unaligned .data reloc detected");
+    }
+
+    /* 10. Audit edge cases: SHN_COMMON before strong/weak, --entry in .a, bad align, ar BSD/SVR4/pad/overflow */
+    {
+        static uint8_t s0[2048], s1[2048], s2[2048];
+        size_t z0 = build_sym_et_rel(s0, sizeof(s0), ELFO_EM_X86_64,
+                                     "g_buf", ELFO_STB_GLOBAL, ELFO_STT_OBJECT,
+                                     ELFO_SHN_COMMON, 8ULL, 16ULL, "_start");
+        size_t z1 = build_sym_et_rel(s1, sizeof(s1), ELFO_EM_X86_64,
+                                     "g_buf", ELFO_STB_GLOBAL, ELFO_STT_OBJECT,
+                                     1u, 0ULL, 16ULL, NULL);
+        size_t z2 = build_sym_et_rel(s2, sizeof(s2), ELFO_EM_X86_64,
+                                     "_start", ELFO_STB_GLOBAL, ELFO_STT_FUNC,
+                                     1u, 0ULL, 4ULL, "g_buf");
+        ElfoLinkInput inps[3];
+        memset(inps, 0, sizeof(inps));
+        inps[0].path = "common_first.o"; (void)elfo_buf_init(&inps[0].buf, s0, z0);
+        inps[1].path = "strong_second.o"; (void)elfo_buf_init(&inps[1].buf, s1, z1);
+        inps[2].path = "entry_user.o"; (void)elfo_buf_init(&inps[2].buf, s2, z2);
+        elfo_link_config_init(&cfg);
+        CHECK(elfo_link_analyze(inps, 3u, &cfg, &graph, &rep, diags, 256u) == ELFO_OK &&
+              rep.verdict == ELFO_LINK_VERDICT_READY,
+              "SHN_COMMON before strong def resolves READY");
+        const ElfoLinkSymbol *gb = find_sym(&graph, "g_buf");
+        CHECK(gb && gb->sym_class == ELFO_LSYM_STRONG && gb->provider_obj == 1,
+              "SHN_COMMON overridden by strong def sets provider_obj to strong_second.o");
+        CHECK(has_diag_code(&rep, "ELFO-LNK-COMMON-OVERRIDE"),
+              "SHN_COMMON overridden emits ELFO-LNK-COMMON-OVERRIDE");
+        bool edge_to_strong = false;
+        for (size_t e = 0u; e < graph.edge_count; e++) {
+            if (strcmp(graph.edges[e].symbol, "g_buf") == 0 && graph.edges[e].provider_obj == 1u) {
+                edge_to_strong = true;
+            }
+        }
+        CHECK(edge_to_strong, "Pass 3 edge points to strong_second.o instead of common_first.o");
+
+        /* SHN_COMMON before weak def */
+        size_t zw = build_sym_et_rel(s1, sizeof(s1), ELFO_EM_X86_64,
+                                     "g_buf", ELFO_STB_WEAK, ELFO_STT_OBJECT,
+                                     1u, 0ULL, 16ULL, NULL);
+        inps[1].path = "weak_second.o"; (void)elfo_buf_init(&inps[1].buf, s1, zw);
+        CHECK(elfo_link_analyze(inps, 3u, &cfg, &graph, &rep, diags, 256u) == ELFO_OK,
+              "SHN_COMMON before weak def analyzes cleanly");
+        gb = find_sym(&graph, "g_buf");
+        CHECK(gb && gb->sym_class == ELFO_LSYM_WEAK && gb->provider_obj == 1,
+              "SHN_COMMON before weak def assigns provider_obj to weak_second.o");
+
+        /* Invalid SHN_COMMON alignment (non-pow2 = 3) */
+        size_t zb = build_sym_et_rel(s0, sizeof(s0), ELFO_EM_X86_64,
+                                     "bad_comm", ELFO_STB_GLOBAL, ELFO_STT_OBJECT,
+                                     ELFO_SHN_COMMON, 3ULL, 16ULL, NULL);
+        inps[0].path = "bad_comm.o"; (void)elfo_buf_init(&inps[0].buf, s0, zb);
+        cfg.check_entry = false;
+        (void)elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u);
+        CHECK(has_diag_code(&rep, "ELFO-LNK-COMMON-ALIGN"),
+              "Invalid non-pow2 SHN_COMMON alignment emits ELFO-LNK-COMMON-ALIGN");
+
+        /* --entry satisfied directly by static archive libmath.a (no .o consumer) */
+        CHECK(load_fixture(fdir, "libmath.a", b0, sizeof(b0), &inps[0], p0, sizeof(p0)),
+              "load libmath.a for --entry archive test");
+        elfo_link_config_init(&cfg);
+        snprintf(cfg.entry_symbol, sizeof(cfg.entry_symbol), "add_fast");
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_OK &&
+              rep.verdict == ELFO_LINK_VERDICT_READY &&
+              rep.archive_order_issues == 0u &&
+              !has_diag_code(&rep, "ELFO-LNK-ARCHIVE-ORDER"),
+              "--entry in static archive produces READY with 0 false archive-order errors");
+
+        /* Odd-sized ar member padding + BSD #1/<len> ANSI sanitization */
+        static uint8_t bsd_ar[4096];
+        size_t od_sz = build_sym_et_rel(s0, sizeof(s0), ELFO_EM_X86_64,
+                                        "m1_fn", ELFO_STB_GLOBAL, ELFO_STT_FUNC,
+                                        1u, 0ULL, 4ULL, NULL);
+        /* Force odd ELF size (+1 trailing zero byte) */
+        size_t odd_len = od_sz + 1u;
+        const char *bsd_name = "evil\x1b[31m_long_bsd.o";
+        size_t bname_len = strlen(bsd_name);
+        size_t ev_sz = build_sym_et_rel(s1, sizeof(s1), ELFO_EM_X86_64,
+                                        "m2_fn", ELFO_STB_GLOBAL, ELFO_STT_FUNC,
+                                        1u, 0ULL, 4ULL, NULL);
+        memcpy(bsd_ar, "!<arch>\n", 8u);
+        size_t pos = 8u;
+        wr_ar_hdr(bsd_ar + pos, "m1.o/", odd_len); pos += 60u;
+        memcpy(bsd_ar + pos, s0, od_sz); bsd_ar[pos + od_sz] = 0u; pos += odd_len;
+        bsd_ar[pos++] = '\n'; /* 2-byte alignment padding after odd-sized member */
+        char tag[17];
+        snprintf(tag, sizeof(tag), "#1/%zu", bname_len);
+        wr_ar_hdr(bsd_ar + pos, tag, bname_len + ev_sz); pos += 60u;
+        memcpy(bsd_ar + pos, bsd_name, bname_len); pos += bname_len;
+        memcpy(bsd_ar + pos, s1, ev_sz); pos += ev_sz;
+
+        inps[0].path = "bsd_pad.a"; (void)elfo_buf_init(&inps[0].buf, bsd_ar, pos);
+        cfg.check_entry = false;
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_OK &&
+              graph.object_count == 2u &&
+              strchr(graph.objects[1].member_name, 0x1b) == NULL &&
+              strstr(graph.objects[1].member_name, ".[31m_long_bsd.o") != NULL,
+              "odd ar padding + BSD #1/<len> name ANSI escape sanitized to '.'");
+
+        /* Malformed BSD #1/ overflow, SVR4 /9999 OOB, trailing slash ar_size, wrong e_machine */
+        wr_ar_hdr(bsd_ar + 8u, "#1/5000", 8u);
+        (void)elfo_buf_init(&inps[0].buf, bsd_ar, 80u);
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_ERR_BAD_ARCHIVE,
+              "BSD #1/<len> > payload size returns ELFO_ERR_BAD_ARCHIVE");
+
+        wr_ar_hdr(bsd_ar + 8u, "/9999", 8u);
+        (void)elfo_buf_init(&inps[0].buf, bsd_ar, 80u);
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_ERR_BAD_ARCHIVE,
+              "SVR4 /9999 missing/OOB longname returns ELFO_ERR_BAD_ARCHIVE");
+
+        wr_ar_hdr(bsd_ar + 8u, "m1.o/", 8u);
+        memcpy(bsd_ar + 8u + 48u, "8/        ", 10u);
+        (void)elfo_buf_init(&inps[0].buf, bsd_ar, 80u);
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_ERR_BAD_ARCHIVE,
+              "ar_size containing '/' rejected with ELFO_ERR_BAD_ARCHIVE");
+
+        size_t zbad = build_sym_et_rel(s0, sizeof(s0), 3u /* EM_386 */,
+                                       "_start", ELFO_STB_GLOBAL, ELFO_STT_FUNC, 1u, 0ULL, 4ULL, NULL);
+        inps[0].path = "i386.o"; (void)elfo_buf_init(&inps[0].buf, s0, zbad);
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_ERR_UNSUPPORTED_MACHINE,
+              "non-x86_64 ET_REL rejected cleanly");
+
+        (void)elfo_buf_init(&inps[0].buf, s0, 0u);
+        CHECK(elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u) == ELFO_ERR_TRUNCATED,
+              "0-byte input returns ELFO_ERR_TRUNCATED");
+
+        /* Checked add overflow in r_offset == UINT64_MAX - 1 */
+        static uint8_t syn2[2048];
+        size_t zov = build_synthetic_reloc_obj(syn2, sizeof(syn2));
+        wr64(syn2 + 0x400u + 24u, UINT64_MAX - 1ULL);
+        inps[0].path = "rov.o"; (void)elfo_buf_init(&inps[0].buf, syn2, zov);
+        ElfoStatus rov_st = elfo_link_analyze(inps, 1u, &cfg, &graph, &rep, diags, 256u);
+        CHECK(rov_st != ELFO_OK || has_diag_code(&rep, "ELFO-LNK-RELOC-OOB"),
+              "r_offset near UINT64_MAX overflow safely rejected without wrap");
     }
 
     if (g_fail > 0) {

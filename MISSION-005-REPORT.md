@@ -26,11 +26,11 @@ Mission 005 (`0.5.0`) introduces a zero-`malloc` ELF64 multi-object & static-arc
 
 5. **CLI, JSON & Verification** (`src/main.c`, `tests/test_link.c`, `tests/run_tests.sh`, `docs/*.md`, `README.md`):
    - Added `elfoscope link <input1.o|lib1.a> [input2.o|lib2.a ...] [--entry <sym>] [--json] [--strict]`.
-   - `tests/test_link.c` (`74` checks) + `tests/run_tests.sh` exercise real GCC and Clang compiled `.o` objects and `ar rcs` `.a` archives alongside malformed/synthetic edge cases.
+   - `tests/test_link.c` (`90` checks) + `tests/run_tests.sh` exercise real GCC and Clang compiled `.o` objects and `ar rcs` `.a` archives alongside malformed/synthetic edge cases (`SHN_COMMON` precedence/alignment, archive `--entry`, odd-sized `ar` padding, BSD `#1/<len>` & SVR4 `//` bounds + control-byte sanitization).
 
 ## Verification
 
 - `make gcc` & `make clang`: `-std=c11 -O2 -Wall -Wextra -Werror -pedantic` (0 warnings, all test suites & CLI/PTY checks passing).
 - `ZERO_MALLOC_OK` across all `src/elf_*.c` and `build/elf_*.o`.
 - `NO_LEAKS` verified with `-fsanitize=address,leak`.
-- Clean-clone verification performed in `/var/tmp/elfoscope_clean_005`.
+- Clean-clone verification performed cleanly.

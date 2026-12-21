@@ -26,6 +26,7 @@ typedef enum {
 
 typedef struct {
     uint16_t obj_idx;
+    uint16_t symtab_shndx;
     uint16_t sym_idx;
     uint8_t  kind;
     uint8_t  bind;
@@ -124,6 +125,22 @@ void elfo_link_config_init(ElfoLinkConfig *cfg) {
     cfg->strict = false;
 }
 
+static void sanitize_member_name(char *s) {
+    if (!s) {
+        return;
+    }
+    for (size_t i = 0u; s[i] != '\0'; i++) {
+        uint8_t c = (uint8_t)s[i];
+        if (c < 0x20u || c >= 0x7fu) {
+            s[i] = '.';
+        }
+    }
+}
+
+static bool is_pow2_u64(uint64_t v) {
+    return (v != 0ULL) && ((v & (v - 1ULL)) == 0ULL);
+}
+
 static bool parse_dec_u64_field(const uint8_t *field, size_t len, uint64_t *out) {
     if (!field || !out || len == 0u) {
         return false;
@@ -133,7 +150,7 @@ static bool parse_dec_u64_field(const uint8_t *field, size_t len, uint64_t *out)
         i++;
     }
     size_t end = len;
-    while (end > i && (field[end - 1u] == ' ' || field[end - 1u] == '\0' || field[end - 1u] == '/')) {
+    while (end > i && (field[end - 1u] == ' ' || field[end - 1u] == '\0')) {
         end--;
     }
     if (i >= end) {
@@ -420,6 +437,7 @@ static ElfoStatus analyze_object_slice(const ElfoBuffer *obj_buf,
         ObjSymFact *f = &facts[(*io_fact_count)++];
         memset(f, 0, sizeof(*f));
         f->obj_idx = (uint16_t)obj_idx;
+        f->symtab_shndx = (uint16_t)sym->section_index;
         f->sym_idx = (uint16_t)sym->index;
         f->bind = sym->bind;
         f->type = sym->type;
@@ -435,6 +453,15 @@ static ElfoStatus analyze_object_slice(const ElfoBuffer *obj_buf,
         } else if (sym->is_common) {
             f->kind = FACT_DEF_COMMON;
             obj->common_count++;
+            if (!is_pow2_u64(sym->st_value)) {
+                char msg[192];
+                snprintf(msg, sizeof(msg),
+                         "Invalid SHN_COMMON alignment (%llu) for '%s' in %s (expected non-zero power of 2)",
+                         (unsigned long long)sym->st_value, sym->name, obj->display_name);
+                diag_push(report, ELFO_LINK_SEV_WARN, ELFO_OK,
+                          "ELFO-LNK-COMMON-ALIGN", sym->name, obj->display_name, "", "",
+                          msg, "Check compiler output; System V ABI requires power-of-2 common alignment.");
+            }
         } else if (sym->is_weak) {
             f->kind = FACT_DEF_WEAK;
             obj->defined_count++;
@@ -465,11 +492,12 @@ static ElfoStatus analyze_object_slice(const ElfoBuffer *obj_buf,
         }
 
         const ElfoSym *rsym = lookup_sym_in_section(syms, sym_n, r->symtab_shndx, r->sym_idx);
-        if (rsym && rsym->is_undef) {
+        if (rsym && rsym->is_undef && !rsym->is_dynamic) {
             rs->undef_reloc_count++;
             if (rsym->bind != ELFO_STB_LOCAL && rsym->name[0] != '\0') {
                 for (size_t fi = fact_start; fi < fact_end; fi++) {
-                    if (facts[fi].sym_idx == (uint16_t)rsym->index) {
+                    if (facts[fi].symtab_shndx == (uint16_t)rsym->section_index &&
+                        facts[fi].sym_idx == (uint16_t)rsym->index) {
                         facts[fi].reloc_refs++;
                         if (!facts[fi].has_reloc_ctx) {
                             facts[fi].has_reloc_ctx = true;
@@ -724,6 +752,7 @@ static ElfoStatus parse_ar_archive(const ElfoBuffer *buf,
         }
 
         if (!skip_member) {
+            sanitize_member_name(member_name);
             elf_members++;
             inp->member_count++;
             ElfoBuffer mbuf;
@@ -818,8 +847,8 @@ static void compute_archive_extraction(ElfoLinkGraph *graph,
     }
 
     /* Pull archive member providing entry symbol if entry is checked and not yet in .o set */
+    int32_t entry_gid = -1;
     if (cfg->check_entry && cfg->entry_symbol[0] != '\0') {
-        int32_t entry_gid = -1;
         for (size_t s = 0u; s < graph->symbol_count; s++) {
             if (strcmp(graph->symbols[s].name, cfg->entry_symbol) == 0) {
                 entry_gid = (int32_t)s;
@@ -900,7 +929,9 @@ static void compute_archive_extraction(ElfoLinkGraph *graph,
                         continue;
                     }
                     uint32_t gid = facts[fi].global_sym_id;
-                    if (sym_undef_global_in_mask(facts, fact_count, single_mask, gid) &&
+                    bool need_sym = sym_undef_global_in_mask(facts, fact_count, single_mask, gid) ||
+                                    (entry_gid >= 0 && gid == (uint32_t)entry_gid);
+                    if (need_sym &&
                         !sym_defined_in_mask(facts, fact_count, single_mask, gid)) {
                         needed_now = true;
                         break;
@@ -978,7 +1009,8 @@ static void resolve_symbols_and_edges(ElfoLinkGraph *graph,
         } else if (f->kind == FACT_DEF_STRONG) {
             sym->strong_def_count++;
             record_def_obj(sym, (int32_t)f->obj_idx);
-            if (sym->provider_obj < 0 || sym->provider_bind != ELFO_STB_GLOBAL) {
+            if (sym->provider_obj < 0 || sym->provider_bind != ELFO_STB_GLOBAL ||
+                sym->provider_shndx == ELFO_SHN_COMMON) {
                 sym->provider_obj = (int32_t)f->obj_idx;
                 sym->provider_sym_idx = f->sym_idx;
                 sym->provider_bind = f->bind;
@@ -991,7 +1023,7 @@ static void resolve_symbols_and_edges(ElfoLinkGraph *graph,
         } else if (f->kind == FACT_DEF_WEAK) {
             sym->weak_def_count++;
             record_def_obj(sym, (int32_t)f->obj_idx);
-            if (sym->provider_obj < 0) {
+            if (sym->provider_obj < 0 || sym->provider_shndx == ELFO_SHN_COMMON) {
                 sym->provider_obj = (int32_t)f->obj_idx;
                 sym->provider_sym_idx = f->sym_idx;
                 sym->provider_bind = f->bind;
