@@ -124,6 +124,7 @@ ELFoscope v0.5 implements strict static inspection, structural validation, rule-
 | `ELFO-LNK-DUP-SYMBOL` | `ERROR` | Multiple strong definitions of the same symbol |
 | `ELFO-LNK-WEAK-OVERRIDE` | `INFO` | Strong definition overrides weak definition(s) |
 | `ELFO-LNK-MULTI-COMMON` | `WARN` | Multiple `SHN_COMMON` tentative definitions merged |
+| `ELFO-LNK-COMMON-ALIGN` | `WARN` | `SHN_COMMON` alignment (`st_value`) is zero or not a power of two |
 | `ELFO-LNK-ARCHIVE-ORDER` | `ERROR` | Archive member needed by consumer appears too early for single-pass `ld` |
 | `ELFO-LNK-ARCHIVE-UNUSED` | `INFO` | Unused static archive member(s) pruned from link |
 | `ELFO-LNK-CYCLE` | `ERROR`/`WARN` | Circular symbol dependency (`ERROR` across static `.a` boundaries, `WARN` across `.o` only) |
